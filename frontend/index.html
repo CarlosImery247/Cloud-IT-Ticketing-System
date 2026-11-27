@@ -1,0 +1,117 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Cloud Help Desk</title>
+    <link rel="stylesheet" href="style.css">
+    <script src="app.js" defer></script>
+</head>
+<body>
+
+    <header class="header">
+        <div class="container">
+            <h1>Cloud Help Desk</h1>
+            <p>IT Support Ticket Management System</p>
+
+            <div class="role-switch">
+                <button id="userViewBtn" class="role-btn active" type="button">
+                    User View
+                </button>
+                <button id="adminViewBtn" class="role-btn" type="button">
+                    Admin View
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <main class="container">
+
+        <!-- User view -->
+        <section id="userView">
+
+            <div class="card">
+                <h2>Create Support Ticket</h2>
+                <p class="subtitle">
+                    Describe your technical issue below.
+                </p>
+
+                <form id="ticketForm">
+                    <div class="form-group">
+                        <label for="title">Issue Title</label>
+                        <input type="text" id="title"
+                               placeholder="Example: Wi-Fi not working"
+                               required>
+                    </div>
+
+                    <div class="form-group">
+                        <label for="description">Description</label>
+                        <textarea id="description" rows="4"
+                                  placeholder="Describe the problem..."
+                                  required></textarea>
+                    </div>
+
+                    <button type="submit" class="btn">
+                        Create Ticket
+                    </button>
+                </form>
+            </div>
+
+            <div class="card">
+                <h2>My Support Tickets</h2>
+                <div class="table-wrapper">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Ticket ID</th>
+                                <th>Issue</th>
+                                <th>Status</th>
+                            </tr>
+                        </thead>
+                        <tbody id="userTicketList"></tbody>
+                    </table>
+                </div>
+            </div>
+
+        </section>
+
+        <!-- Admin view -->
+        <section id="adminView" hidden>
+
+            <div class="card">
+                <div class="section-heading">
+                    <h2>Ticket Management</h2>
+                    <span class="ticket-count">0 Tickets</span>
+                </div>
+
+                <p class="subtitle">
+                    Review support requests and update their status.
+                </p>
+
+                <div class="table-wrapper">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Ticket ID</th>
+                                <th>Issue</th>
+                                <th>Status</th>
+                                <th>Action</th>
+                            </tr>
+                        </thead>
+                        <tbody id="adminTicketList"></tbody>
+                    </table>
+                </div>
+            </div>
+
+        </section>
+
+    </main>
+
+    <footer>
+        <p>Cloud Help Desk | AWS re/Start Project</p>
+    </footer>
+
+</body>
+</html>
+

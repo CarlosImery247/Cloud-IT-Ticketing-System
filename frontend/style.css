@@ -1,0 +1,274 @@
+
+/* General settings */
+
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+}
+
+body {
+    font-family: Arial, Helvetica, sans-serif;
+    background-color: #121512;
+    color: #f1f5f1;
+    line-height: 1.6;
+}
+
+.container {
+    width: 90%;
+    max-width: 1100px;
+    margin: 0 auto;
+}
+
+/* Header */
+
+.header {
+    background-color: #1d251e;
+    padding: 35px 0;
+    border-bottom: 2px solid #4ade80;
+    margin-bottom: 35px;
+}
+
+.header h1 {
+    font-size: 30px;
+    color: #4ade80;
+}
+
+.header p {
+    color: #a6b4a8;
+    margin-top: 5px;
+}
+
+/* Cards */
+
+.card {
+    background-color: #202620;
+    border: 1px solid #374437;
+    border-radius: 12px;
+    padding: 28px;
+    margin-bottom: 30px;
+}
+
+.card h2 {
+    font-size: 22px;
+    margin-bottom: 8px;
+}
+
+.subtitle {
+    color: #a6b4a8;
+    margin-bottom: 25px;
+}
+
+/* Forms */
+
+.form-group {
+    margin-bottom: 20px;
+}
+
+label {
+    display: block;
+    margin-bottom: 8px;
+    font-weight: bold;
+}
+
+input,
+textarea {
+    width: 100%;
+    padding: 13px;
+    border: 1px solid #465646;
+    border-radius: 7px;
+    background-color: #151a15;
+    color: white;
+    font-size: 15px;
+    font-family: inherit;
+}
+
+input:focus,
+textarea:focus {
+    outline: none;
+    border-color: #4ade80;
+}
+
+textarea {
+    resize: vertical;
+}
+
+/* Main button */
+
+.btn {
+    background-color: #4ade80;
+    color: #102010;
+    padding: 12px 22px;
+    border: none;
+    border-radius: 7px;
+    font-size: 15px;
+    font-weight: bold;
+    cursor: pointer;
+}
+
+.btn:hover {
+    background-color: #86efac;
+}
+
+/* Ticket table */
+
+.section-heading {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 20px;
+    gap: 12px;
+}
+
+.ticket-count {
+    background-color: #344435;
+    padding: 5px 12px;
+    border-radius: 20px;
+    font-size: 13px;
+}
+
+.table-wrapper {
+    overflow-x: auto;
+}
+
+table {
+    width: 100%;
+    border-collapse: collapse;
+    text-align: left;
+}
+
+th,
+td {
+    padding: 15px;
+    border-bottom: 1px solid #3a463a;
+}
+
+th {
+    color: #b4c6b5;
+    font-size: 13px;
+}
+
+td {
+    font-size: 14px;
+}
+
+/* Ticket statuses */
+
+.status {
+    display: inline-block;
+    padding: 5px 11px;
+    border-radius: 20px;
+    font-size: 12px;
+    font-weight: bold;
+}
+
+.open {
+    background-color: #48371c;
+    color: #facc15;
+}
+
+.progress {
+    background-color: #49351c;
+    color: #fdba74;
+}
+
+.resolved {
+    background-color: #1c462b;
+    color: #86efac;
+}
+
+/* Action buttons */
+
+.action-btn {
+    background: transparent;
+    border: 1px solid #647564;
+    color: #d5e2d5;
+    padding: 6px 14px;
+    border-radius: 6px;
+    cursor: pointer;
+}
+
+.action-btn:hover {
+    background-color: #344435;
+}
+
+/* Footer */
+
+footer {
+    text-align: center;
+    padding: 25px;
+    color: #879487;
+    font-size: 13px;
+}
+
+/* Mobile layout */
+
+@media (max-width: 600px) {
+
+    .header h1 {
+        font-size: 24px;
+    }
+
+    .card {
+        padding: 18px;
+    }
+
+    th,
+    td {
+        padding: 10px;
+        font-size: 12px;
+    }
+
+    .section-heading {
+        align-items: flex-start;
+        flex-direction: column;
+    }
+}
+
+/* User and Admin views */
+
+[hidden] {
+    display: none !important;
+}
+
+.role-switch {
+    display: flex;
+    gap: 10px;
+    margin-top: 20px;
+}
+
+.role-btn {
+    padding: 10px 18px;
+    background-color: #2b352b;
+    color: #d5e2d5;
+    border: 1px solid #465646;
+    border-radius: 7px;
+    cursor: pointer;
+    font-weight: bold;
+}
+
+.role-btn.active {
+    background-color: #4ade80;
+    color: #102010;
+    border-color: #4ade80;
+}
+
+.role-btn:hover {
+    border-color: #86efac;
+}
+
+/* Admin ticket status selector */
+
+.status-select {
+    background-color: #151a15;
+    color: #f1f5f1;
+    border: 1px solid #465646;
+    border-radius: 6px;
+    padding: 8px;
+    cursor: pointer;
+}
+
+.status-select:focus {
+    outline: none;
+    border-color: #4ade80;
+}
