@@ -110,8 +110,6 @@ No route is public. Requests without a valid token receive `401`.
 
 6. Name the policy `TicketsTableAccess` and create it.
 
-> The code only uses `PutItem`, `Scan` and `UpdateItem`. `GetItem` is included for a possible future `GET /tickets/{id}` route.
-
 ### Step 3: Lambda function
 
 1. Go to **Lambda → Create function → Author from scratch**.
@@ -199,8 +197,6 @@ No route is public. Requests without a valid token receive `401`.
 
 ### Step 7: S3 bucket and CloudFront
 
-<!-- EDIT: confirm these steps match what you actually did once the frontend files were uploaded. -->
-
 **S3 bucket**
 
 1. **S3 → Create bucket** in `us-east-2`.
@@ -244,6 +240,8 @@ Either use the **Copy policy** button (CloudFront → distribution → Origins �
 ```
 
 If the bucket already has other statements, add this one to the existing `Statement` array instead of replacing them.
+
+> Note that CloudFront may automatically create this bucket policy, and aas such there could be no need to change the S3 policy at all.
 
 **Updating files later:** CloudFront caches files. After re-uploading, create an invalidation (**CloudFront → distribution → Invalidations → Create**, path `/*`).
 
