@@ -86,7 +86,7 @@ def create_ticket(body):
     })
 
 
-# Look up a ticket using a private tracking code
+# Look up a ticket using its private tracking code
 def lookup_ticket(body):
     ticket_id = body.get("ticket_id")
     tracking_code = body.get("tracking_code")
@@ -118,7 +118,7 @@ def lookup_ticket(body):
     return response(200, public_ticket(ticket))
 
 
-# Administrators can see all tickets
+# Administrators can view all tickets
 def get_tickets():
     tickets = []
     result = table.scan()
@@ -131,7 +131,7 @@ def get_tickets():
         )
         tickets.extend(result.get("Items", []))
 
-    # Do not expose tracking hashes
+    # Never expose tracking hashes
     for ticket in tickets:
         ticket.pop("tracking_hash", None)
 
@@ -166,7 +166,7 @@ def update_ticket(ticket_id, body):
         raise
 
 
-# Admin permissions from verified Cognito JWT claims
+# Verify administrator permissions from Cognito JWT claims
 def is_admin(event):
     claims = (
         event.get("requestContext", {})
