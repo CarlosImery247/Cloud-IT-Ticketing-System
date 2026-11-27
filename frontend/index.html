@@ -1,0 +1,287 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport"
+          content="width=device-width, initial-scale=1.0">
+
+    <title>Cloud Help Desk</title>
+
+    <link rel="stylesheet" href="style.css">
+    <script src="app.js" defer></script>
+</head>
+
+<body>
+
+<header class="header">
+    <div class="container">
+
+        <div class="header-content">
+            <div>
+                <h1>Cloud Help Desk</h1>
+                <p>IT Support Ticket Management System</p>
+            </div>
+
+            <div class="role-switch">
+                <button id="adminLoginBtn"
+                        class="role-btn"
+                        type="button">
+                    Admin Login
+                </button>
+
+                <button id="userViewBtn"
+                        class="role-btn"
+                        type="button"
+                        hidden>
+                    User View
+                </button>
+
+                <button id="adminViewBtn"
+                        class="role-btn"
+                        type="button"
+                        hidden>
+                    Admin View
+                </button>
+
+                <button id="logoutBtn"
+                        class="role-btn"
+                        type="button"
+                        hidden>
+                    Logout
+                </button>
+            </div>
+        </div>
+
+    </div>
+</header>
+
+<main class="container">
+
+    <!-- PUBLIC USER VIEW -->
+    <section id="userView">
+
+        <!-- Create ticket -->
+        <div class="card">
+
+            <h2>Create Support Ticket</h2>
+
+            <p class="subtitle">
+                Describe your technical issue below.
+                No account is required.
+            </p>
+
+            <form id="ticketForm">
+
+                <div class="form-group">
+                    <label for="title">Issue Title</label>
+
+                    <input
+                        type="text"
+                        id="title"
+                        maxlength="150"
+                        placeholder="Example: Wi-Fi not working"
+                        required>
+                </div>
+
+                <div class="form-group">
+                    <label for="description">
+                        Description
+                    </label>
+
+                    <textarea
+                        id="description"
+                        rows="4"
+                        maxlength="2000"
+                        placeholder="Describe your problem..."
+                        required></textarea>
+                </div>
+
+                <button class="btn" type="submit">
+                    Create Ticket
+                </button>
+
+            </form>
+        </div>
+
+        <!-- Created ticket information -->
+        <div class="card" id="ticketResult" hidden>
+
+            <h2>Ticket Created Successfully</h2>
+
+            <p class="subtitle">
+                Save both values below.
+                You will need them to check your ticket.
+            </p>
+
+            <div class="form-group">
+                <label for="createdTicketId">
+                    Ticket ID
+                </label>
+
+                <input
+                    id="createdTicketId"
+                    type="text"
+                    readonly>
+            </div>
+
+            <div class="form-group">
+                <label for="createdTrackingCode">
+                    Private Tracking Code
+                </label>
+
+                <input
+                    id="createdTrackingCode"
+                    type="text"
+                    readonly>
+            </div>
+
+            <button id="copyTicketBtn"
+                    type="button"
+                    class="btn">
+                Copy Ticket Details
+            </button>
+
+            <p class="notice">
+                This code is shown after ticket creation.
+                Keep it private.
+            </p>
+
+        </div>
+
+        <!-- Lookup existing ticket -->
+        <div class="card">
+
+            <h2>Track Your Ticket</h2>
+
+            <p class="subtitle">
+                Enter your ticket ID and private tracking
+                code to check its current status.
+            </p>
+
+            <form id="lookupForm">
+
+                <div class="form-group">
+                    <label for="lookupTicketId">
+                        Ticket ID
+                    </label>
+
+                    <input
+                        type="text"
+                        id="lookupTicketId"
+                        placeholder="Enter your Ticket ID"
+                        required>
+                </div>
+
+                <div class="form-group">
+                    <label for="lookupTrackingCode">
+                        Tracking Code
+                    </label>
+
+                    <input
+                        type="text"
+                        id="lookupTrackingCode"
+                        placeholder="Enter your private code"
+                        required>
+                </div>
+
+                <button type="submit" class="btn">
+                    Check Status
+                </button>
+
+            </form>
+
+            <div id="lookupResult"
+                 class="lookup-result"
+                 hidden>
+
+                <h3>Ticket Information</h3>
+
+                <p>
+                    <strong>Issue:</strong>
+                    <span id="resultTitle"></span>
+                </p>
+
+                <p>
+                    <strong>Status:</strong>
+                    <span id="resultStatus"></span>
+                </p>
+
+                <p>
+                    <strong>Created:</strong>
+                    <span id="resultDate"></span>
+                </p>
+
+            </div>
+
+        </div>
+
+    </section>
+
+    <!-- ADMINISTRATOR VIEW -->
+    <section id="adminView" hidden>
+
+        <div class="card">
+
+            <div class="section-heading">
+
+                <h2>Ticket Management</h2>
+
+                <span class="ticket-count">
+                    0 Tickets
+                </span>
+
+            </div>
+
+            <p class="subtitle">
+                Review support requests and update
+                their status.
+            </p>
+
+            <button id="refreshTicketsBtn"
+                    type="button"
+                    class="action-btn">
+                Refresh Tickets
+            </button>
+
+            <div class="table-wrapper">
+
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Ticket ID</th>
+                            <th>Issue</th>
+                            <th>Description</th>
+                            <th>Status</th>
+                            <th>Action</th>
+                        </tr>
+                    </thead>
+
+                    <tbody id="adminTicketList">
+                    </tbody>
+
+                </table>
+
+            </div>
+
+        </div>
+
+    </section>
+
+    <p id="message"
+       class="app-message"
+       role="status"
+       aria-live="polite"></p>
+
+</main>
+
+<footer>
+    <p>
+        Cloud Help Desk | AWS re/Start Project
+    </p>
+</footer>
+
+</body>
+</html>
+
+
