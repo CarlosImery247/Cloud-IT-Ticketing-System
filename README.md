@@ -35,7 +35,7 @@ The purpose of this lab is to demonstarte a fundamental understanding of AWS clo
 
 ## 1. Architecture
 
-![Cloud IT Help Desk AWS architecture diagram](docs/AWS Architecture.png)
+![Cloud IT Help Desk AWS architecture diagram](docs/AWS_Architecture.png)
 
 | Service | Role in the system |
 |---|---|
