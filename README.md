@@ -1,0 +1,433 @@
+# Cloud IT Help Desk (Serverless Ticketing System on AWS)
+
+<!-- EDIT: one or two sentences describing the project in your own words. -->
+Cloud-based IT Ticketing system designed witha serverless architecture using AWS Lambda, Amazon DynamoDB, Amazon CloudFront, AWS API Gateway, Amazon S3, Cognito along with IAM for access management, and CloudWatch for performance monitoring working with SNS for alarm notifications.
+
+The purpose of this lab is to demonstarte a fundamental understanding of AWS cloud foundations and host an IT Ticketing system, with room for future improvements and development of architecture. 
+
+**Region:** `us-east-2` (Ohio)
+**Team:** [Carlos Imery](https://github.com/CarlosImery247) & [Jose Chaparro](https://github.com/JoseCNPY)
+**Live demo:** [Live Demo](https://d2v3qu2mwfvink.cloudfront.net/)
+
+---
+
+## Table of contents
+
+1. [Architecture](#1-architecture)
+2. [Prerequisites](#2-prerequisites)
+3. [Deployment steps](#3-deployment-steps)
+   - [Step 1: DynamoDB table](#step-1-dynamodb-table)
+   - [Step 2: IAM role](#step-2-iam-role)
+   - [Step 3: Lambda function](#step-3-lambda-function)
+   - [Step 4: API Gateway (HTTP API)](#step-4-api-gateway-http-api)
+   - [Step 5: Cognito user pool and Admin group](#step-5-cognito-user-pool-and-admin-group)
+   - [Step 6: JWT authorizer](#step-6-jwt-authorizer)
+   - [Step 7: S3 bucket and CloudFront](#step-7-s3-bucket-and-cloudfront)
+   - [Step 8: Connect Cognito and CORS to CloudFront](#step-8-connect-cognito-and-cors-to-cloudfront)
+   - [Step 9: CloudWatch monitoring](#step-9-cloudwatch-monitoring)
+4. [Testing](#4-testing)
+5. [Troubleshooting](#5-troubleshooting)
+6. [Security notes](#6-security-notes)
+7. [Cleanup](#7-cleanup)
+8. [Repository structure](#8-repository-structure)
+
+---
+
+## 1. Architecture
+
+<!-- EDIT: replace with your own diagram image, e.g. ![Architecture](docs/architecture.png) -->
+
+```
+Browser
+   |
+   v
+CloudFront ---> S3 (private bucket: index.html, style.css, app.js)
+   |
+   | (login)                       (API calls with ID token)
+   v                                        |
+Cognito User Pool  ------ JWT ------>  API Gateway (HTTP API)
+(Hosted UI, Admin group)                    |
+                                            v
+                                     Lambda (Python 3.13)
+                                            |
+                                            v
+                                    DynamoDB (Tickets)
+
+Lambda logs / metrics ---> CloudWatch ---> Alarms ---> SNS email
+```
+
+| Service | Role in the system |
+|---|---|
+| **S3 + CloudFront** | Hosts the static frontend over HTTPS. The bucket is private and only CloudFront can read it (Origin Access Control). |
+| **Cognito** | User sign-in and the `Admin` group. |
+| **API Gateway (HTTP API)** | Public entry point. A JWT authorizer validates Cognito tokens. |
+| **Lambda** | Business logic: create tickets, list tickets, update status (admins only). |
+| **DynamoDB** | Stores tickets. |
+| **CloudWatch + SNS** | Logs, error alarms and email alerts. |
+
+### Access rules
+
+| Action | Route | Who can do it |
+|---|---|---|
+| Create ticket | `POST /tickets` | Any signed-in user |
+| List tickets | `GET /tickets` | Any signed-in user |
+| Update status | `PATCH /tickets/{ticket_id}` | `Admin` group only |
+
+No route is public. Requests without a valid token receive `401`.
+
+---
+
+## 2. Prerequisites
+
+- An AWS account with permissions to manage Lambda, DynamoDB, API Gateway, Cognito, S3, CloudFront, IAM, CloudWatch and SNS.
+- All steps were done in the **AWS Management Console** (no CLI required).
+- Make sure the console region is **US East (Ohio) `us-east-2`** for every regional service. (CloudFront is global.)
+- A tool to send HTTP requests with headers, such as Postman or Insomnia.
+
+---
+
+## 3. Deployment steps
+
+> Replace every `<PLACEHOLDER>` with your own value. Do **not** commit real account IDs, client IDs or tokens to a public repository.
+
+### Step 1: DynamoDB table
+
+1. Go to **DynamoDB → Tables → Create table**.
+2. **Table name:** `Tickets`
+3. **Partition key:** `ticket_id` (String). No sort key.
+4. Leave the remaining settings as default (on-demand capacity is a good fit for this project).
+5. Click **Create table**.
+
+<!-- EDIT: add a screenshot, e.g. ![DynamoDB](docs/images/01-dynamodb.png) -->
+
+### Step 2: IAM role
+
+1. Go to **IAM → Roles → Create role**.
+2. **Trusted entity:** AWS service → **Lambda**.
+3. Attach **AWSLambdaBasicExecutionRole** (allows writing logs to CloudWatch).
+4. **Role name:** `CloudHelpDeskLambdaRole`.
+5. After creating the role, open it and choose **Add permissions → Create inline policy → JSON**:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "TicketsTableAccess",
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:PutItem",
+        "dynamodb:GetItem",
+        "dynamodb:Scan",
+        "dynamodb:UpdateItem"
+      ],
+      "Resource": "arn:aws:dynamodb:us-east-2:<ACCOUNT_ID>:table/Tickets"
+    }
+  ]
+}
+```
+
+6. Name the policy `TicketsTableAccess` and create it.
+
+> The code only uses `PutItem`, `Scan` and `UpdateItem`. `GetItem` is included for a possible future `GET /tickets/{id}` route.
+
+### Step 3: Lambda function
+
+1. Go to **Lambda → Create function → Author from scratch**.
+2. **Function name:** `cloud-help-desk-api`
+3. **Runtime:** Python 3.13
+4. **Execution role:** use existing role → `CloudHelpDeskLambdaRole`
+5. In the **Code** tab, paste the contents of [`lambda/lambda_function.py`](lambda/lambda_function.py) and click **Deploy**.
+6. Confirm **Runtime settings → Handler** is `lambda_function.lambda_handler`.
+7. *(Optional)* **Configuration → Environment variables:** `TABLE_NAME = Tickets`. If the variable is missing, the code defaults to `Tickets`.
+
+**What the function does:**
+
+- `POST /tickets` validates title (max 150 chars) and description (max 2000 chars), then stores the ticket with status `Open`.
+- `GET /tickets` returns all tickets (paginated scan).
+- `PATCH /tickets/{ticket_id}` updates the status. Allowed values: `Open`, `In Progress`, `Resolved`. Returns `403` unless the caller belongs to the `Admin` group.
+- Errors are logged with `logger.exception("ERROR ...")` so CloudWatch can alarm on them (see Step 9).
+
+> **Admin check:** API Gateway passes the `cognito:groups` claim to Lambda as a string such as `"[Admin]"`, not a list. The `is_admin` function strips the brackets and splits the string before checking for `Admin`.
+
+### Step 4: API Gateway (HTTP API)
+
+1. Go to **API Gateway → Create API → HTTP API → Build**.
+2. **Add integration → Lambda** → `cloud-help-desk-api`, payload format **2.0**.
+3. **API name:** `cloud-help-desk-http-api`.
+4. Create these routes, all pointing to the same Lambda integration:
+
+   | Method | Route |
+   |---|---|
+   | POST | `/tickets` |
+   | GET | `/tickets` |
+   | PATCH | `/tickets/{ticket_id}` |
+   | GET | `/tickets/{ticket_id}` |
+
+5. Keep the `$default` stage with **auto-deploy** enabled.
+6. Copy the **Invoke URL**: `https://<API_ID>.execute-api.us-east-2.amazonaws.com`
+7. **CORS → Configure:**
+   - **Allow origins:** `*` for now (tightened in Step 8)
+   - **Allow methods:** `GET, POST, PATCH, OPTIONS`
+   - **Allow headers:** `content-type, authorization`
+
+> The console automatically grants API Gateway permission to invoke the Lambda. The Lambda role only controls what the Lambda can do (DynamoDB and logs), not who can call it.
+
+### Step 5: Cognito user pool and Admin group
+
+**Create the user pool**
+
+1. Go to **Cognito → User pools → Create user pool**.
+2. **Application type:** Single-page application (creates an app client without a secret).
+3. **Sign-in identifier:** Email.
+4. **App client name:** `cloud-help-desk-web`.
+5. **Return URL:** `http://localhost:3000` as a placeholder (replaced in Step 8).
+6. Note the **User pool ID** (`us-east-2_XXXXXXXXX`) and the **App client ID**.
+7. In the app client, enable `ALLOW_USER_SRP_AUTH` and `ALLOW_REFRESH_TOKEN_AUTH`.
+
+**Create the Admin group**
+
+1. **Groups → Create group.**
+2. **Group name:** `Admin` (exact spelling, case-sensitive). Leave IAM role and precedence empty.
+
+**Create users**
+
+1. **Users → Create user** for the administrator (e.g. `admin@example.com`). Mark the email as verified and set a permanent password.
+2. Add this user to the `Admin` group (**Groups → Admin → Add user to group**).
+3. Create a second user (e.g. `user@example.com`) and do **not** add them to any group.
+
+> Users must sign in again after being added to a group so their token includes the `cognito:groups` claim.
+
+### Step 6: JWT authorizer
+
+1. **API Gateway → `cloud-help-desk-http-api` → Authorization → Manage authorizers → Create.**
+2. Configure:
+
+   | Field | Value |
+   |---|---|
+   | Type | JWT |
+   | Name | `cognito-jwt` |
+   | Identity source | `$request.header.Authorization` |
+   | Issuer URL | `https://cognito-idp.us-east-2.amazonaws.com/<USER_POOL_ID>` |
+   | Audience | `<APP_CLIENT_ID>` |
+
+3. Go to **Attach authorizers to routes** and attach `cognito-jwt` to all three routes.
+4. Confirm that no route shows **Authorizer: None**.
+
+> The Issuer URL uses the **User pool ID** (`us-east-2_...`), and the Audience uses the **App client ID**. Mixing them up causes `401` on every request. The Issuer URL must have no trailing slash.
+
+### Step 7: S3 bucket and CloudFront
+
+<!-- EDIT: confirm these steps match what you actually did once the frontend files were uploaded. -->
+
+**S3 bucket**
+
+1. **S3 → Create bucket** in `us-east-2`.
+2. **Name:** `<UNIQUE_BUCKET_NAME>`.
+3. Keep **Block all public access** turned **on**.
+4. Upload `index.html`, `style.css` and `app.js` to the bucket root.
+
+**CloudFront distribution**
+
+1. **CloudFront → Create distribution.**
+2. **Origin domain:** the S3 bucket (the regular `s3.us-east-2.amazonaws.com` endpoint, not the website endpoint).
+3. **Origin access:** Origin access control settings → create a new OAC with defaults.
+4. **Viewer protocol policy:** Redirect HTTP to HTTPS.
+5. **Allowed HTTP methods:** GET, HEAD.
+6. **Default root object:** `index.html`.
+7. Create the distribution and wait until it finishes deploying.
+
+**Bucket policy**
+
+Either use the **Copy policy** button (CloudFront → distribution → Origins → edit origin) or paste this into **S3 → bucket → Permissions → Bucket policy**:
+
+```json
+{
+  "Version": "2008-10-17",
+  "Id": "PolicyForCloudFrontPrivateContent",
+  "Statement": [
+    {
+      "Sid": "AllowCloudFrontServicePrincipal",
+      "Effect": "Allow",
+      "Principal": { "Service": "cloudfront.amazonaws.com" },
+      "Action": "s3:GetObject",
+      "Resource": "arn:aws:s3:::<UNIQUE_BUCKET_NAME>/*",
+      "Condition": {
+        "StringEquals": {
+          "AWS:SourceArn": "arn:aws:cloudfront::<ACCOUNT_ID>:distribution/<DISTRIBUTION_ID>"
+        }
+      }
+    }
+  ]
+}
+```
+
+If the bucket already has other statements, add this one to the existing `Statement` array instead of replacing them.
+
+**Updating files later:** CloudFront caches files. After re-uploading, create an invalidation (**CloudFront → distribution → Invalidations → Create**, path `/*`).
+
+### Step 8: Connect Cognito and CORS to CloudFront
+
+1. **Cognito → User pools → App clients → `cloud-help-desk-web` → Login pages → Edit:**
+   - **Allowed callback URLs:** `https://<DISTRIBUTION_DOMAIN>.cloudfront.net`
+   - **Allowed sign-out URLs:** the same URL
+   - Confirm **Authorization code grant** is selected with scopes `openid` and `email`. Turn off **Implicit grant** if it was enabled for testing.
+2. **API Gateway → `cloud-help-desk-http-api` → CORS → Edit:** replace `*` in **Allow origins** with `https://<DISTRIBUTION_DOMAIN>.cloudfront.net` (no trailing slash).
+3. Set these values in `app.js` (use the real values locally; do not commit secrets):
+
+   ```javascript
+   const API_URL = "https://<API_ID>.execute-api.us-east-2.amazonaws.com";
+   const COGNITO_DOMAIN = "https://<DOMAIN_PREFIX>.auth.us-east-2.amazoncognito.com";
+   const CLIENT_ID = "<APP_CLIENT_ID>";
+   const REDIRECT_URI = "https://<DISTRIBUTION_DOMAIN>.cloudfront.net";
+   ```
+
+   The frontend must send `Authorization: Bearer <id_token>` on every API call. Use the **ID token**, since it contains the `email` claim.
+
+> The callback URL in Cognito must match `REDIRECT_URI` exactly, including `https` and any trailing slash.
+
+### Step 9: CloudWatch monitoring
+
+**9.1 Log group**
+
+Lambda writes logs to `/aws/lambda/cloud-help-desk-api` automatically. Find it under **CloudWatch → Logs → Log management**. Set retention with **Actions → Edit retention setting** (e.g. 1 month).
+
+**9.2 SNS topic for alerts**
+
+1. **SNS → Topics → Create topic** → Standard → `cloud-help-desk-alerts`.
+2. **Create subscription:** protocol Email, endpoint `<TEAM_EMAIL>`.
+3. Confirm the subscription from the email AWS sends.
+
+**9.3 Alarm on Lambda errors (built-in metric)**
+
+1. **CloudWatch → Alarms → Create alarm → Select metric → Lambda → By Function Name → `cloud-help-desk-api` → Errors.**
+2. **Statistic:** Sum, **Period:** 5 minutes, **Threshold:** greater/equal 1.
+3. **Missing data treatment:** treat as good (not breaching).
+4. **Notification:** SNS topic `cloud-help-desk-alerts`.
+5. **Name:** `cloud-help-desk-lambda-errors`.
+
+**9.4 Metric filter and alarm for logged application errors**
+
+The code catches errors and returns a `500`, so Lambda's built-in `Errors` metric does not count them. A metric filter on the logs covers this case.
+
+1. **Log group → Metric filters → Create metric filter.**
+   - **Filter pattern:** `ERROR`
+   - **Filter name:** `AppErrors`
+   - **Metric namespace:** `CloudHelpDesk`
+   - **Metric name:** `AppErrors`
+   - **Metric value:** `1`, **Default value:** `0`
+2. Create an alarm from **CloudHelpDesk → AppErrors** (Sum, 5 minutes, ≥ 1, same SNS topic) named `cloud-help-desk-app-errors`.
+
+> The alarm namespace must be `CloudHelpDesk` with no dimensions, **not** `AWS/Lambda`. The `CloudHelpDesk` namespace only appears after the filter has matched at least one log line.
+
+**9.5 Test the alerts**
+
+1. Set the Lambda environment variable `TABLE_NAME` to a table that does not exist (e.g. `Tickets-test`).
+2. In the Lambda **Test** tab, run:
+
+   ```json
+   {
+     "requestContext": { "http": { "method": "POST" } },
+     "rawPath": "/tickets",
+     "body": "{\"title\":\"Test\",\"description\":\"Testing alerts\"}"
+   }
+   ```
+
+3. Expect a `500` response and an `[ERROR] Database operation failed` log line. The alarm should move to **In alarm** and send an email.
+4. **Remove the `TABLE_NAME` variable afterwards** so the real API keeps using `Tickets`.
+
+---
+
+## 4. Testing
+
+Replace `<API_URL>` and `<ID_TOKEN>`. Get an ID token by signing in through the Cognito Hosted UI, or through the frontend.
+
+| # | Request | Token | Expected |
+|---|---|---|---|
+| 1 | `GET <API_URL>/tickets` | none | `401` |
+| 2 | `GET <API_URL>/tickets` | any valid user | `200` |
+| 3 | `POST <API_URL>/tickets` with `{"title":"VPN down","description":"Cannot connect"}` | any valid user | `201` |
+| 4 | `PATCH <API_URL>/tickets/<ticket_id>` with `{"status":"In Progress"}` | regular user | `403` |
+| 5 | `PATCH <API_URL>/tickets/<ticket_id>` with `{"status":"In Progress"}` | admin user | `200` |
+| 6 | `PATCH` with `{"status":"Invalid"}` | admin user | `400` |
+
+Header for authenticated calls: `Authorization: Bearer <ID_TOKEN>`
+
+<!-- EDIT: add screenshots of passing tests, e.g. ![Tests](docs/images/tests.png) -->
+
+---
+
+## 5. Troubleshooting
+
+| Symptom | Likely cause |
+|---|---|
+| `401` with a token | Wrong Issuer URL or Audience, expired token (1 hour), or access token used instead of ID token |
+| `403 Forbidden` from API Gateway | Route missing or mismatched |
+| `403 Admin access required` for an admin | Token issued before the user was added to the group. Sign in again |
+| `500 Database operation failed` | Missing `dynamodb:UpdateItem` / `PutItem` / `Scan` permission, or wrong table name |
+| `400 Invalid status` | Status must be exactly `Open`, `In Progress` or `Resolved` |
+| `redirect_mismatch` on login | Cognito callback URL differs from `REDIRECT_URI` |
+| Browser CORS error | API allowed origin does not exactly match the CloudFront URL |
+| CloudFront `AccessDenied` | Missing bucket policy or default root object not set to `index.html` |
+| Old version of the site | Create a CloudFront invalidation for `/*` |
+| Alarm stuck on *Insufficient data* | Alarm is using the wrong namespace, or the metric has no data yet |
+
+---
+
+## 6. Security notes
+
+- The S3 bucket is private. Only the CloudFront distribution can read it (Origin Access Control).
+- Every API route requires a valid Cognito JWT.
+- Admin status is derived from the verified token claims, never from client input.
+- The Lambda role is limited to the `Tickets` table and CloudWatch logs.
+- Input is validated in Lambda (type, length, allowed status values).
+- Do not commit real tokens, passwords, or account IDs.
+
+### Possible improvements
+
+- Let regular users see only their own tickets (store `created_by` from the token's `email` claim).
+- Replace `Scan` with a Global Secondary Index as the table grows.
+- Add API throttling and access logging on the stage.
+- Define the infrastructure with AWS SAM or CloudFormation.
+- Add a custom domain to CloudFront (and add it to the Cognito callback URLs and API CORS).
+
+---
+
+## 7. Cleanup
+
+To avoid charges, delete resources in this order:
+
+1. CloudFront distribution (disable first, then delete)
+2. S3 bucket (empty it first)
+3. API Gateway API
+4. Lambda function
+5. Cognito user pool
+6. DynamoDB table
+7. CloudWatch alarms, log group and SNS topic
+8. IAM role `CloudHelpDeskLambdaRole`
+
+---
+
+## 8. Repository structure
+
+<!-- EDIT: adjust to match your repo. -->
+
+```
+.
+├── README.md
+├── lambda/
+│   └── lambda_function.py
+├── frontend/
+│   ├── index.html
+│   ├── style.css
+│   └── app.js
+└── docs/
+    ├── architecture.png
+    └── images/
+```
+
+---
+
+## License
+
+<!-- EDIT: e.g. MIT -->
