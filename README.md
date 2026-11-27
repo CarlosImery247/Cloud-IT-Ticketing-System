@@ -241,7 +241,7 @@ Either use the **Copy policy** button (CloudFront → distribution → Origins �
 
 If the bucket already has other statements, add this one to the existing `Statement` array instead of replacing them.
 
-> Note that CloudFront may automatically create this bucket policy, and aas such there could be no need to change the S3 policy at all.
+> Note that CloudFront may automatically create this bucket policy, and as such there could be no need to change the S3 policy at all.
 
 **Updating files later:** CloudFront caches files. After re-uploading, create an invalidation (**CloudFront → distribution → Invalidations → Create**, path `/*`).
 
@@ -404,9 +404,3 @@ To avoid charges, delete resources in this order:
     ├── architecture.png
     └── images/
 ```
-
----
-
-## License
-
-<!-- EDIT: e.g. MIT -->
