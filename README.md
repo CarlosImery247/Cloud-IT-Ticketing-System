@@ -35,26 +35,7 @@ The purpose of this lab is to demonstarte a fundamental understanding of AWS clo
 
 ## 1. Architecture
 
-<!-- EDIT: replace with your own diagram image, e.g. ![Architecture](docs/architecture.png) -->
-
-```
-Browser
-   |
-   v
-CloudFront ---> S3 (private bucket: index.html, style.css, app.js)
-   |
-   | (login)                       (API calls with ID token)
-   v                                        |
-Cognito User Pool  ------ JWT ------>  API Gateway (HTTP API)
-(Hosted UI, Admin group)                    |
-                                            v
-                                     Lambda (Python 3.13)
-                                            |
-                                            v
-                                    DynamoDB (Tickets)
-
-Lambda logs / metrics ---> CloudWatch ---> Alarms ---> SNS email
-```
+![Cloud IT Help Desk AWS architecture diagram](docs/AWS Architecture.png)
 
 | Service | Role in the system |
 |---|---|
