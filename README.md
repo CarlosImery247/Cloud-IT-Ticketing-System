@@ -389,7 +389,6 @@ To avoid charges, delete resources in this order:
 
 ## 8. Repository structure
 
-<!-- EDIT: adjust to match your repo. -->
 
 ```
 .
@@ -400,6 +399,13 @@ To avoid charges, delete resources in this order:
 │   ├── index.html
 │   ├── style.css
 │   └── app.js
+├── backend/
+│   ├── __pychache__
+|   |   └── tickets.cpython-314.pyc
+│   ├── tickets.py
+│   ├── requirements.txt
+│   ├── database.py
+│   └── main.py
 └── docs/
     ├── architecture.png
     └── images/
