@@ -45,6 +45,12 @@ const message =
 
 let accessToken = null;
 
+// Admin dashboard state. Data always comes from protected GET /tickets.
+let adminTickets = [];
+const searchTicketsInput = document.getElementById("ticketSearch");
+const statusFilterInput = document.getElementById("statusFilter");
+const sortTicketsInput = document.getElementById("ticketSort");
+
 // Display messages
 function showMessage(text) {
     message.textContent = text;
@@ -243,102 +249,187 @@ function createStatusBadge(status) {
     return badge;
 }
 
-// ADMIN: LOAD ALL TICKETS
-async function loadAdminTickets() {
-    if (!accessToken) return;
+// ADMIN DASHBOARD: statistics are derived from actual DynamoDB tickets.
+function updateDashboard(tickets) {
+    const counts = { Open: 0, "In Progress": 0, Resolved: 0 };
+    for (const ticket of tickets) {
+        if (Object.hasOwn(counts, ticket.status)) counts[ticket.status]++;
+    }
 
-    try {
-        const tickets = await apiRequest("/tickets", {
-            headers: {
-                Authorization: `Bearer ${accessToken}`
+    const total = tickets.length;
+    const percent = total ? Math.round(counts.Resolved / total * 100) : 0;
+    document.getElementById("statTotal").textContent = String(total);
+    document.getElementById("statOpen").textContent = String(counts.Open);
+    document.getElementById("statProgress").textContent = String(counts["In Progress"]);
+    document.getElementById("statResolved").textContent = String(counts.Resolved);
+    document.getElementById("resolvedNote").textContent = `${percent}% resolution rate`;
+    document.getElementById("donutPercent").textContent = `${percent}%`;
+    document.getElementById("legendOpen").textContent = String(counts.Open);
+    document.getElementById("legendProgress").textContent = String(counts["In Progress"]);
+    document.getElementById("legendResolved").textContent = String(counts.Resolved);
+
+    const donut = document.getElementById("statusDonut");
+    const openEnd = total ? counts.Open / total * 100 : 0;
+    const progressEnd = total ? (counts.Open + counts["In Progress"]) / total * 100 : 0;
+    donut.style.background = total
+        ? `conic-gradient(#f7c474 0% ${openEnd}%, #77baff ${openEnd}% ${progressEnd}%, #60eda5 ${progressEnd}% 100%)`
+        : "conic-gradient(#30483b 0% 100%)";
+    donut.setAttribute("aria-label", `Of ${total} tickets: ${counts.Open} open, ${counts["In Progress"]} in progress, ${counts.Resolved} resolved`);
+
+    renderActivityChart(tickets);
+    const stamp = document.getElementById("lastSync");
+    stamp.textContent = `Updated ${new Date().toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"})}`;
+}
+
+// Created tickets per local calendar day; existing Lambda has no status-change history.
+function renderActivityChart(tickets) {
+    const chart = document.getElementById("activityChart");
+    chart.replaceChildren();
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const days = [];
+    for (let dayOffset = 6; dayOffset >= 0; dayOffset--) {
+        const dayStart = new Date(today);
+        dayStart.setDate(today.getDate() - dayOffset);
+        const nextStart = new Date(dayStart);
+        nextStart.setDate(dayStart.getDate() + 1);
+        days.push({ start: dayStart, end: nextStart, count: 0 });
+    }
+
+    for (const ticket of tickets) {
+        if (!ticket.created_at) continue;
+        const created = new Date(ticket.created_at);
+        if (Number.isNaN(created.getTime())) continue;
+        for (const day of days) {
+            if (created >= day.start && created < day.end) {
+                day.count++;
+                break;
+            }
+        }
+    }
+
+    const max = Math.max(1, ...days.map(day => day.count));
+    document.getElementById("activityTotal").textContent = String(days.reduce((sum, day) => sum + day.count, 0));
+    chart.setAttribute("aria-label", days.map(day => `${day.start.toLocaleDateString("en-US", {month: "short", day: "numeric"})}: ${day.count} tickets`).join("; "));
+
+    for (const day of days) {
+        const item = document.createElement("div");
+        item.className = "activity-column";
+        const visual = document.createElement("div");
+        visual.className = "activity-bar-area";
+        const bar = document.createElement("div");
+        bar.className = "activity-bar";
+        if (day.count === 0) bar.classList.add("activity-bar-empty");
+        bar.style.height = `${day.count ? Math.max(10, day.count / max * 100) : 3}%`;
+        bar.title = `${day.count} created on ${day.start.toLocaleDateString("en-US", {month:"short", day:"numeric"})}`;
+        const tooltip = document.createElement("span");
+        tooltip.className = "bar-value";
+        tooltip.textContent = String(day.count);
+        bar.appendChild(tooltip);
+        visual.appendChild(bar);
+        const label = document.createElement("span");
+        label.className = "activity-day";
+        label.textContent = day.start.toLocaleDateString("en-US", {weekday: "short"});
+        item.append(visual, label);
+        chart.appendChild(item);
+    }
+}
+
+// Text content only: ticket fields are never interpreted as HTML.
+function renderAdminQueue() {
+    const search = searchTicketsInput.value.trim().toLocaleLowerCase();
+    const status = statusFilterInput.value;
+    const sort = sortTicketsInput.value;
+    const filtered = adminTickets.filter(ticket => {
+        if (status !== "all" && ticket.status !== status) return false;
+        const combined = [ticket.title, ticket.description, ticket.ticket_id]
+            .map(value => String(value ?? "").toLocaleLowerCase()).join(" ");
+        return !search || combined.includes(search);
+    });
+
+    filtered.sort((a, b) => {
+        if (sort === "title") return String(a.title ?? "").localeCompare(String(b.title ?? ""));
+        const aTime = Date.parse(a.created_at || "") || 0;
+        const bTime = Date.parse(b.created_at || "") || 0;
+        return sort === "oldest" ? aTime - bTime : bTime - aTime;
+    });
+
+    adminTicketList.replaceChildren();
+    if (!filtered.length) {
+        const row = document.createElement("tr");
+        const cell = document.createElement("td");
+        cell.colSpan = 5;
+        cell.className = "empty-queue";
+        cell.textContent = adminTickets.length ? "No tickets match your filters." : "No tickets yet. New requests will appear here.";
+        row.appendChild(cell);
+        adminTicketList.appendChild(row);
+    }
+
+    for (const ticket of filtered) {
+        const row = document.createElement("tr");
+        const idCell = document.createElement("td");
+        idCell.textContent = ticket.ticket_id;
+        const titleCell = document.createElement("td");
+        titleCell.textContent = ticket.title;
+        const descriptionCell = document.createElement("td");
+        descriptionCell.textContent = ticket.description || "";
+        const statusCell = document.createElement("td");
+        statusCell.appendChild(createStatusBadge(ticket.status));
+
+        const actionCell = document.createElement("td");
+        const select = document.createElement("select");
+        select.className = "status-select";
+        select.setAttribute("aria-label", `Change status of ticket ${ticket.ticket_id}`);
+        for (const s of ["Open", "In Progress", "Resolved"]) {
+            const option = document.createElement("option");
+            option.value = s;
+            option.textContent = s;
+            select.appendChild(option);
+        }
+        select.value = ticket.status;
+        select.addEventListener("change", async () => {
+            const newStatus = select.value;
+            select.disabled = true;
+            try {
+                await apiRequest("/tickets/" + encodeURIComponent(ticket.ticket_id), {
+                    method: "PATCH",
+                    headers: { Authorization: `Bearer ${accessToken}` },
+                    body: JSON.stringify({ status: newStatus })
+                });
+                showMessage("Ticket updated successfully.");
+                await loadAdminTickets();
+            } catch (error) {
+                console.error(error);
+                showMessage("Unable to update ticket: " + error.message);
+                select.value = ticket.status;
+            } finally {
+                select.disabled = false;
             }
         });
+        actionCell.appendChild(select);
+        row.append(idCell, titleCell, descriptionCell, statusCell, actionCell);
+        adminTicketList.appendChild(row);
+    }
 
-        if (!Array.isArray(tickets)) {
-            throw new Error("Invalid response");
-        }
+    ticketCount.textContent = `${adminTickets.length} Tickets`;
+    document.getElementById("visibleTicketCount").textContent =
+        `Showing ${filtered.length} of ${adminTickets.length} tickets`;
+}
 
-        adminTicketList.replaceChildren();
+searchTicketsInput.addEventListener("input", renderAdminQueue);
+statusFilterInput.addEventListener("change", renderAdminQueue);
+sortTicketsInput.addEventListener("change", renderAdminQueue);
 
-        for (const ticket of tickets) {
-            const row = document.createElement("tr");
-
-            const idCell = document.createElement("td");
-            idCell.textContent = ticket.ticket_id;
-
-            const titleCell = document.createElement("td");
-            titleCell.textContent = ticket.title;
-
-            const descriptionCell = document.createElement("td");
-            descriptionCell.textContent = ticket.description || "";
-
-            const statusCell = document.createElement("td");
-            statusCell.appendChild(
-                createStatusBadge(ticket.status)
-            );
-
-            const actionCell = document.createElement("td");
-            const select = document.createElement("select");
-
-            select.className = "status-select";
-
-            ["Open", "In Progress", "Resolved"].forEach(s => {
-                const option = document.createElement("option");
-                option.value = s;
-                option.textContent = s;
-                select.appendChild(option);
-            });
-
-            select.value = ticket.status;
-
-            select.addEventListener("change", async () => {
-                select.disabled = true;
-
-                try {
-                    await apiRequest(
-                        "/tickets/" + encodeURIComponent(ticket.ticket_id),
-                        {
-                            method: "PATCH",
-                            headers: {
-                                Authorization: `Bearer ${accessToken}`
-                            },
-                            body: JSON.stringify({
-                                status: select.value
-                            })
-                        }
-                    );
-
-                    showMessage("Ticket updated.");
-                    await loadAdminTickets();
-
-                } catch (error) {
-                    console.error(error);
-                    showMessage(
-                        "Unable to update ticket: " + error.message
-                    );
-                    select.value = ticket.status;
-
-                } finally {
-                    select.disabled = false;
-                }
-            });
-
-            actionCell.appendChild(select);
-
-            row.append(
-                idCell,
-                titleCell,
-                descriptionCell,
-                statusCell,
-                actionCell
-            );
-
-            adminTicketList.appendChild(row);
-        }
-
-        ticketCount.textContent =
-            `${tickets.length} Tickets`;
-
+async function loadAdminTickets() {
+    if (!accessToken) return;
+    try {
+        const tickets = await apiRequest("/tickets", {
+            headers: { Authorization: `Bearer ${accessToken}` }
+        });
+        if (!Array.isArray(tickets)) throw new Error("Invalid API response");
+        adminTickets = tickets;
+        updateDashboard(adminTickets);
+        renderAdminQueue();
     } catch (error) {
         console.error(error);
         showMessage("Unable to load admin tickets: " + error.message);

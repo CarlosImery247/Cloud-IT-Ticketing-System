@@ -218,55 +218,97 @@
 
     </section>
 
-    <!-- ADMINISTRATOR VIEW -->
-    <section id="adminView" hidden>
+<!-- ADMINISTRATOR VIEW: Authenticated through Cognito + Lambda -->
+<section id="adminView" hidden>
+  <div class="admin-dashboard">
+    <div class="dashboard-hero">
+      <div>
+        <div class="dashboard-eyebrow"><span class="pulse-dot"></span> SERVICE DESK / LIVE DATA SNAPSHOT</div>
+        <h2>Operations overview<span class="dashboard-accent">.</span></h2>
+        <p>Current visibility into your support queue, priorities and workload.</p>
+      </div>
+      <div class="dashboard-sync"><span class="sync-symbol" aria-hidden="true">◉</span>
+        <div><strong>Connected to AWS</strong><span id="lastSync">Awaiting first update</span></div>
+      </div>
+    </div>
 
-        <div class="card">
+    <div class="stats-grid" aria-label="Support ticket summary">
+      <article class="stat-card total-card">
+        <div class="stat-top"><span>Total tickets</span><span class="stat-icon" aria-hidden="true">▦</span></div>
+        <strong id="statTotal" class="stat-number">—</strong>
+        <div class="stat-footnote"><span class="mini-track"></span> All requests in DynamoDB</div>
+      </article>
+      <article class="stat-card open-card">
+        <div class="stat-top"><span>Open</span><span class="stat-icon" aria-hidden="true">◌</span></div>
+        <strong id="statOpen" class="stat-number">—</strong>
+        <div class="stat-footnote">Awaiting action</div>
+      </article>
+      <article class="stat-card progress-card">
+        <div class="stat-top"><span>In progress</span><span class="stat-icon" aria-hidden="true">↗</span></div>
+        <strong id="statProgress" class="stat-number">—</strong>
+        <div class="stat-footnote">Currently being handled</div>
+      </article>
+      <article class="stat-card resolved-card">
+        <div class="stat-top"><span>Resolved</span><span class="stat-icon" aria-hidden="true">✓</span></div>
+        <strong id="statResolved" class="stat-number">—</strong>
+        <div class="stat-footnote" id="resolvedNote">Resolution rate —</div>
+      </article>
+    </div>
 
-            <div class="section-heading">
-
-                <h2>Ticket Management</h2>
-
-                <span class="ticket-count">
-                    0 Tickets
-                </span>
-
-            </div>
-
-            <p class="subtitle">
-                Review support requests and update
-                their status.
-            </p>
-
-            <button id="refreshTicketsBtn"
-                    type="button"
-                    class="action-btn">
-                Refresh Tickets
-            </button>
-
-            <div class="table-wrapper">
-
-                <table>
-                    <thead>
-                        <tr>
-                            <th>Ticket ID</th>
-                            <th>Issue</th>
-                            <th>Description</th>
-                            <th>Status</th>
-                            <th>Action</th>
-                        </tr>
-                    </thead>
-
-                    <tbody id="adminTicketList">
-                    </tbody>
-
-                </table>
-
-            </div>
-
+    <div class="analytics-grid">
+      <section class="analytics-panel distribution-panel" aria-label="Status distribution">
+        <div class="panel-heading">
+          <div><span class="panel-overline">WORKLOAD BREAKDOWN</span><h3>Ticket distribution</h3></div>
+          <span class="heading-icon" aria-hidden="true">◈</span>
         </div>
+        <div class="distribution-content">
+          <div id="statusDonut" class="status-donut" role="img" aria-label="Status distribution: no data yet">
+            <div class="donut-hole"><strong id="donutPercent">—</strong><span>resolved</span></div>
+          </div>
+          <div class="distribution-legend">
+            <div class="legend-line"><span class="legend-label"><i class="legend-dot dot-open"></i>Open</span><strong id="legendOpen">0</strong></div>
+            <div class="legend-line"><span class="legend-label"><i class="legend-dot dot-progress"></i>In progress</span><strong id="legendProgress">0</strong></div>
+            <div class="legend-line"><span class="legend-label"><i class="legend-dot dot-resolved"></i>Resolved</span><strong id="legendResolved">0</strong></div>
+            <p class="legend-caption">Current status of all tickets</p>
+          </div>
+        </div>
+      </section>
+      <section class="analytics-panel activity-panel" aria-label="Tickets created during the last seven days">
+        <div class="panel-heading">
+          <div><span class="panel-overline">LAST 7 CALENDAR DAYS</span><h3>Ticket intake</h3></div>
+          <span class="heading-icon" aria-hidden="true">▥</span>
+        </div>
+        <div class="activity-summary"><strong id="activityTotal">—</strong><span>tickets created in the last 7 days</span></div>
+        <div class="activity-bars" id="activityChart" role="img" aria-label="No activity data loaded"></div>
+        <p class="chart-footnote">Based on the creation date stored with each ticket. Not a history of status changes.</p>
+      </section>
+    </div>
 
+    <section class="queue-panel" aria-label="Manage support tickets">
+      <div class="queue-heading">
+        <div><span class="panel-overline">ADMINISTRATIVE WORKSPACE</span><h3>Ticket management</h3><p>Search, filter, and update support requests.</p></div>
+        <span class="ticket-count">0 Tickets</span>
+      </div>
+      <div class="ticket-toolbar">
+        <label class="ticket-search" for="ticketSearch"><span aria-hidden="true">⌕</span><input id="ticketSearch" type="search" placeholder="Search issue, description, or ticket ID..." autocomplete="off"></label>
+        <div class="ticket-toolbar-actions">
+          <label class="sr-only" for="statusFilter">Filter by status</label>
+          <select id="statusFilter" class="dashboard-filter"><option value="all">All statuses</option><option value="Open">Open</option><option value="In Progress">In progress</option><option value="Resolved">Resolved</option></select>
+          <label class="sr-only" for="ticketSort">Sort tickets</label>
+          <select id="ticketSort" class="dashboard-filter"><option value="newest">Newest first</option><option value="oldest">Oldest first</option><option value="title">Issue A–Z</option></select>
+          <button id="refreshTicketsBtn" type="button" class="action-btn">Refresh tickets</button>
+        </div>
+      </div>
+      <div class="table-wrapper">
+        <table>
+          <thead><tr><th>Ticket ID</th><th>Issue</th><th>Description</th><th>Status</th><th>Action</th></tr></thead>
+          <tbody id="adminTicketList"></tbody>
+        </table>
+      </div>
+      <div class="queue-footer"><span id="visibleTicketCount" role="status" aria-live="polite">No tickets loaded</span><span class="queue-secure">◈ Secured by Cognito · AWS Lambda</span></div>
     </section>
+  </div>
+</section>
 
     <p id="message"
        class="app-message"
