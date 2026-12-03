@@ -1,19 +1,8 @@
 
 "use strict";
 
-// AWS configuration
-const API_URL =
-    "https://f0nk5eaun5.execute-api.us-east-2.amazonaws.com";
-
-const COGNITO_CLIENT_ID =
-    "4j53f42s4g5vutona6rlehe43v";
-
-// Replace with the real Cognito domain.
-// Example format: https://your-domain.auth.us-east-2.amazoncognito.com
-const COGNITO_DOMAIN = "https://us-east-2jlomi6mib.auth.us-east-2.amazoncognito.com";
-
-const REDIRECT_URI =
-    "https://d2v3qu2mwfvink.cloudfront.net/";
+//defining constants for functionality with CloudFront's config file
+const { API_URL, COGNITO_CLIENT_ID, COGNITO_DOMAIN, REDIRECT_URI } = window.APP_CONFIG;
 
 // HTML elements
 const form = document.getElementById("ticketForm");
