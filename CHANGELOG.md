@@ -2,6 +2,21 @@
 
 All notable changes are documented here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [2.5.0] — 2026-12-11
+
+### Added
+- Multi-region recovery documentation for the Ohio (`us-east-2`) primary and Oregon (`us-west-2`) backup.
+- DynamoDB global table replication and point-in-time recovery guidance for ticket data.
+- Private S3 backup origin and CloudFront origin failover guidance for the static frontend.
+
+### Known limitations / planned hardening
+- CloudFront origin failover covers the static site. Regional API and sign-in recovery require a backup deployment and frontend configuration changes.
+- Cognito administrator accounts must be provisioned separately in the backup region.
+
+### Files
+- `README.md`
+- `VERSION`
+
 ## [2.0.0] — 2026-11-29 (proposed)
 
 ### Added

@@ -25,6 +25,7 @@ The purpose of this lab is to demonstarte a fundamental understanding of AWS clo
    - [Step 7: S3 bucket and CloudFront](#step-7-s3-bucket-and-cloudfront)
    - [Step 8: Connect Cognito and CORS to CloudFront](#step-8-connect-cognito-and-cors-to-cloudfront)
    - [Step 9: CloudWatch monitoring](#step-9-cloudwatch-monitoring)
+   - [Step 10: Multi-region backup (us-west-2)](#step-10-multi-region-backup-us-west-2)
 4. [Testing](#4-testing)
 5. [Troubleshooting](#5-troubleshooting)
 6. [Security notes](#6-security-notes)
@@ -314,6 +315,19 @@ The code catches errors and returns a `500`, so Lambda's built-in `Errors` metri
 
 3. Expect a `500` response and an `[ERROR] Database operation failed` log line. The alarm should move to **In alarm** and send an email.
 4. **Remove the `TABLE_NAME` variable afterwards** so the real API keeps using `Tickets`.
+
+---
+
+### Step 10: Multi-region backup (us-west-2)
+
+The pilot-light recovery design uses Ohio (`us-east-2`) as the primary region and Oregon (`us-west-2`) for standby data and static files.
+
+1. In DynamoDB, add a global table replica for `Tickets` in `us-west-2`. Enable point-in-time recovery in both regions.
+2. Create a private S3 bucket in `us-west-2` and upload the frontend files. Grant the existing CloudFront distribution access through Origin Access Control. Upload subsequent frontend updates to both buckets.
+3. Add the backup bucket as a CloudFront origin. Create an origin group with the Ohio bucket first and the Oregon bucket second, and use that group for the default behavior. Select the origin error codes that should trigger failover.
+4. Verify that a test ticket appears in the replica. In a test environment, verify that an uncached frontend request is served from the backup bucket when the primary origin returns a configured failover status.
+
+CloudFront origin failover covers static frontend requests. Recovering the API and sign-in in Oregon requires deploying Lambda, API Gateway and Cognito there, provisioning administrator accounts in the regional user pool, and updating the frontend's API and Cognito configuration. The backup Lambda can use the regional `Tickets` replica, which retains the ticket IDs and tracking-code hashes.
 
 ---
 
