@@ -1,0 +1,494 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Cloud IT Help Desk (serverless). One template deployed once per region.
+  Creates: Lambda + HTTP API (JWT authorizer on admin routes) + Cognito (Admin group)
+  + private S3 bucket behind CloudFront (OAC) + CloudWatch alarms + SNS alerts.
+  The DynamoDB table is either created here as a global table (TableMode=CreateGlobalTable)
+  or an existing table/replica is used (TableMode=ExistingReplica, the default).
+
+# ---------------------------------------------------------------------------
+# Parameters
+# ---------------------------------------------------------------------------
+Parameters:
+  Environment:
+    Type: String
+    Default: dr
+    AllowedPattern: "^[a-z0-9-]{2,12}$"
+    Description: Short name used in resource names and tags (e.g. prod, dr, staging).
+
+  TableMode:
+    Type: String
+    Default: ExistingReplica
+    AllowedValues: [ExistingReplica, CreateGlobalTable]
+    Description: >
+      ExistingReplica = use a table that already exists in this region (for example the
+      us-west-2 replica you added in the DynamoDB console). CreateGlobalTable = create the
+      table here as a global table with a replica in ReplicaRegion.
+
+  TableName:
+    Type: String
+    Default: Tickets
+    Description: DynamoDB table name. Must match in every region.
+
+  ReplicaRegion:
+    Type: String
+    Default: us-west-2
+    Description: Only used when TableMode=CreateGlobalTable.
+
+  LambdaCodeBucket:
+    Type: String
+    Description: S3 bucket IN THIS REGION that holds the Lambda zip (see DEPLOY-BACKUP-REGION.md).
+
+  LambdaCodeKey:
+    Type: String
+    Default: lambda.zip
+    Description: Object key of the zip. lambda_function.py must be at the root of the zip.
+
+  CognitoDomainPrefix:
+    Type: String
+    AllowedPattern: "^[a-z0-9][a-z0-9-]{2,62}$"
+    Description: Unique prefix for the Cognito Hosted UI domain (lowercase letters, digits, hyphens).
+
+  AdminEmail:
+    Type: String
+    Default: ""
+    Description: Optional. If set, an Admin user is created and Cognito emails a temporary password.
+
+  AlertEmail:
+    Type: String
+    Description: Email that receives CloudWatch alarm notifications (must be confirmed after deploy).
+
+  LogRetentionDays:
+    Type: Number
+    Default: 30
+    AllowedValues: [1, 3, 5, 7, 14, 30, 60, 90, 180, 365]
+
+  ApiRateLimit:
+    Type: Number
+    Default: 20
+    Description: Steady-state requests per second allowed on the API (protects the public routes).
+
+  ApiBurstLimit:
+    Type: Number
+    Default: 40
+    Description: Burst requests allowed on the API.
+
+# ---------------------------------------------------------------------------
+# Conditions
+# ---------------------------------------------------------------------------
+Conditions:
+  CreateTable: !Equals [!Ref TableMode, CreateGlobalTable]
+  HasAdminEmail: !Not [!Equals [!Ref AdminEmail, ""]]
+
+Resources:
+  # -------------------------------------------------------------------------
+  # DynamoDB (optional: only when TableMode=CreateGlobalTable)
+  # -------------------------------------------------------------------------
+  TicketsTable:
+    Type: AWS::DynamoDB::GlobalTable
+    Condition: CreateTable
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: !Ref TableName
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: ticket_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: ticket_id
+          KeyType: HASH
+      StreamSpecification:
+        StreamViewType: NEW_AND_OLD_IMAGES
+      Replicas:
+        - Region: !Ref AWS::Region
+          PointInTimeRecoverySpecification:
+            PointInTimeRecoveryEnabled: true
+        - Region: !Ref ReplicaRegion
+          PointInTimeRecoverySpecification:
+            PointInTimeRecoveryEnabled: true
+
+  # -------------------------------------------------------------------------
+  # IAM role for Lambda (no fixed name: IAM names are global across regions)
+  # -------------------------------------------------------------------------
+  LambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: TicketsTableAccess
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:PutItem
+                  - dynamodb:GetItem
+                  - dynamodb:Scan
+                  - dynamodb:UpdateItem
+                Resource: !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TableName}
+
+  # -------------------------------------------------------------------------
+  # Lambda + log group
+  # -------------------------------------------------------------------------
+  FunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/cloud-help-desk-api-${Environment}
+      RetentionInDays: !Ref LogRetentionDays
+
+  ApiFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub cloud-help-desk-api-${Environment}
+      Runtime: python3.13
+      Handler: lambda_function.lambda_handler
+      Role: !GetAtt LambdaRole.Arn
+      Timeout: 10
+      MemorySize: 256
+      Code:
+        S3Bucket: !Ref LambdaCodeBucket
+        S3Key: !Ref LambdaCodeKey
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref TableName
+      LoggingConfig:
+        LogGroup: !Ref FunctionLogGroup
+
+  # -------------------------------------------------------------------------
+  # Frontend: private S3 bucket + CloudFront (Origin Access Control)
+  # -------------------------------------------------------------------------
+  FrontendBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      VersioningConfiguration:
+        Status: Enabled
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+
+  OriginAccessControl:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub cloud-help-desk-oac-${AWS::StackName}
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  Distribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: !Sub Cloud Help Desk (${Environment})
+        DefaultRootObject: index.html
+        PriceClass: PriceClass_100
+        Origins:
+          - Id: frontend-s3
+            DomainName: !GetAtt FrontendBucket.RegionalDomainName
+            OriginAccessControlId: !GetAtt OriginAccessControl.Id
+            S3OriginConfig:
+              OriginAccessIdentity: ""
+        DefaultCacheBehavior:
+          TargetOriginId: frontend-s3
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD]
+          CachedMethods: [GET, HEAD]
+          Compress: true
+          # Managed policy: CachingOptimized
+          CachePolicyId: <CACHE_POLICY_ID>
+
+  FrontendBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref FrontendBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AllowCloudFrontServicePrincipal
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub ${FrontendBucket.Arn}/*
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub arn:aws:cloudfront::${AWS::AccountId}:distribution/${Distribution}
+
+  # -------------------------------------------------------------------------
+  # Cognito: admins only (no self sign-up), Admin group, Hosted UI, SPA client
+  # -------------------------------------------------------------------------
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub cloud-help-desk-${Environment}
+      UsernameAttributes: [email]
+      AutoVerifiedAttributes: [email]
+      AdminCreateUserConfig:
+        AllowAdminCreateUserOnly: true
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 12
+          RequireLowercase: true
+          RequireUppercase: true
+          RequireNumbers: true
+          RequireSymbols: true
+
+  UserPoolDomain:
+    Type: AWS::Cognito::UserPoolDomain
+    Properties:
+      Domain: !Ref CognitoDomainPrefix
+      UserPoolId: !Ref UserPool
+
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: cloud-help-desk-web
+      UserPoolId: !Ref UserPool
+      GenerateSecret: false
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows: [code]
+      AllowedOAuthScopes: [openid, email]
+      SupportedIdentityProviders: [COGNITO]
+      # The trailing slash matches REDIRECT_URI in app.js exactly.
+      CallbackURLs:
+        - !Sub https://${Distribution.DomainName}/
+      LogoutURLs:
+        - !Sub https://${Distribution.DomainName}/
+      ExplicitAuthFlows:
+        - ALLOW_USER_SRP_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+      PreventUserExistenceErrors: ENABLED
+
+  AdminGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: Admin
+      Description: Help desk administrators
+      UserPoolId: !Ref UserPool
+
+  AdminUser:
+    Type: AWS::Cognito::UserPoolUser
+    Condition: HasAdminEmail
+    Properties:
+      UserPoolId: !Ref UserPool
+      Username: !Ref AdminEmail
+      DesiredDeliveryMediums: [EMAIL]
+      UserAttributes:
+        - Name: email
+          Value: !Ref AdminEmail
+        - Name: email_verified
+          Value: "true"
+
+  AdminUserInGroup:
+    Type: AWS::Cognito::UserPoolUserToGroupAttachment
+    Condition: HasAdminEmail
+    Properties:
+      UserPoolId: !Ref UserPool
+      GroupName: !Ref AdminGroup
+      Username: !Ref AdminUser
+
+  # -------------------------------------------------------------------------
+  # HTTP API
+  #   POST /tickets          public   (anyone can create a ticket)
+  #   POST /tickets/lookup   public   (tracking code required)
+  #   GET  /tickets          JWT      (Lambda also requires the Admin group)
+  #   PATCH /tickets/{id}    JWT      (Lambda also requires the Admin group)
+  # -------------------------------------------------------------------------
+  HttpApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: !Sub cloud-help-desk-http-api-${Environment}
+      ProtocolType: HTTP
+      CorsConfiguration:
+        AllowOrigins:
+          - !Sub https://${Distribution.DomainName}
+        AllowMethods: [GET, POST, PATCH, OPTIONS]
+        AllowHeaders: [content-type, authorization]
+        MaxAge: 3600
+
+  LambdaIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt ApiFunction.Arn
+      PayloadFormatVersion: "2.0"
+
+  ApiInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref ApiFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/*
+
+  JwtAuthorizer:
+    Type: AWS::ApiGatewayV2::Authorizer
+    Properties:
+      ApiId: !Ref HttpApi
+      AuthorizerType: JWT
+      Name: cognito-jwt
+      IdentitySource: ["$request.header.Authorization"]
+      JwtConfiguration:
+        Audience: [!Ref UserPoolClient]
+        Issuer: !Sub https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}
+
+  RoutePostTickets:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /tickets
+      AuthorizationType: NONE
+      Target: !Sub integrations/${LambdaIntegration}
+
+  RoutePostLookup:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /tickets/lookup
+      AuthorizationType: NONE
+      Target: !Sub integrations/${LambdaIntegration}
+
+  RouteGetTickets:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /tickets
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+      Target: !Sub integrations/${LambdaIntegration}
+
+  RoutePatchTicket:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "PATCH /tickets/{ticket_id}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+      Target: !Sub integrations/${LambdaIntegration}
+
+  DefaultStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref HttpApi
+      StageName: $default
+      AutoDeploy: true
+      DefaultRouteSettings:
+        ThrottlingRateLimit: !Ref ApiRateLimit
+        ThrottlingBurstLimit: !Ref ApiBurstLimit
+
+  # -------------------------------------------------------------------------
+  # Monitoring: metric filter, alarms, SNS
+  # -------------------------------------------------------------------------
+  AlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub cloud-help-desk-alerts-${Environment}
+      Subscription:
+        - Protocol: email
+          Endpoint: !Ref AlertEmail
+
+  AppErrorsMetricFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref FunctionLogGroup
+      FilterPattern: ERROR
+      MetricTransformations:
+        - MetricNamespace: CloudHelpDesk
+          MetricName: AppErrors
+          MetricValue: "1"
+          DefaultValue: 0
+
+  LambdaErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub cloud-help-desk-lambda-errors-${Environment}
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref ApiFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+
+  AppErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub cloud-help-desk-app-errors-${Environment}
+      Namespace: CloudHelpDesk
+      MetricName: AppErrors
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+
+  Api5xxAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub cloud-help-desk-api-5xx-${Environment}
+      Namespace: AWS/ApiGateway
+      MetricName: 5xx
+      Dimensions:
+        - Name: ApiId
+          Value: !Ref HttpApi
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+
+# ---------------------------------------------------------------------------
+# Outputs: the values you put in config.js and use during deployment
+# ---------------------------------------------------------------------------
+Outputs:
+  SiteUrl:
+    Description: CloudFront URL of the site (REDIRECT_URI, with trailing slash)
+    Value: !Sub https://${Distribution.DomainName}/
+  ApiUrl:
+    Description: API_URL for config.js
+    Value: !Sub https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com
+  CognitoClientId:
+    Description: COGNITO_CLIENT_ID for config.js
+    Value: !Ref UserPoolClient
+  CognitoDomain:
+    Description: COGNITO_DOMAIN for config.js
+    Value: !Sub https://${CognitoDomainPrefix}.auth.${AWS::Region}.amazoncognito.com
+  UserPoolId:
+    Value: !Ref UserPool
+  FrontendBucketName:
+    Description: Upload index.html, style.css, app.js and config.js here
+    Value: !Ref FrontendBucket
+  DistributionId:
+    Description: Use for CloudFront invalidations after uploading files
+    Value: !Ref Distribution
+  AlertTopicArn:
+    Value: !Ref AlertTopic
