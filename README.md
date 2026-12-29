@@ -1,486 +1,313 @@
-# Cloud IT Help Desk (Serverless Ticketing System on AWS)
+# Cloud IT Help Desk: Requirements
  
-A serverless IT help desk on AWS. Anyone can submit a ticket without an account and check its status with a ticket ID and private tracking code. Administrators sign in through Amazon Cognito to view, search and update tickets from an operations dashboard.
+Serverless IT ticketing system on AWS. This document lists what the system must do (functional), how well it must do it (non-functional), the AWS resources required, and what is needed to rebuild the environment with **AWS CloudFormation** in a second location for backup and recovery.
  
-The project demonstrates AWS cloud foundations: serverless compute, least-privilege IAM, monitoring and alerting, and multi-region recovery.
- 
-**Regions:** `us-east-2` (Ohio, primary) and `us-west-2` (Oregon, backup)  
-**Team:** [Carlos Imery](https://github.com/CarlosImery247) & [Jose Chaparro](https://github.com/JoseCNPY)  
-**Live demo:** [Live Demo](https://d2v3qu2mwfvink.cloudfront.net/)
- 
----
- 
-## Table of contents
- 
-1. [Architecture](#1-architecture)
-2. [Prerequisites](#2-prerequisites)
-3. [Deployment steps](#3-deployment-steps)
-   - [Step 1: DynamoDB table](#step-1-dynamodb-table)
-   - [Step 2: IAM role](#step-2-iam-role)
-   - [Step 3: Lambda function](#step-3-lambda-function)
-   - [Step 4: API Gateway (HTTP API)](#step-4-api-gateway-http-api)
-   - [Step 5: Cognito user pool and Admin group](#step-5-cognito-user-pool-and-admin-group)
-   - [Step 6: JWT authorizer](#step-6-jwt-authorizer)
-   - [Step 7: S3 bucket and CloudFront](#step-7-s3-bucket-and-cloudfront)
-   - [Step 8: Connect Cognito and CORS to CloudFront](#step-8-connect-cognito-and-cors-to-cloudfront)
-   - [Step 9: CloudWatch monitoring](#step-9-cloudwatch-monitoring)
-   - [Step 10: Multi-region backup and failover](#step-10-multi-region-backup-and-failover-us-west-2)
-4. [Testing](#4-testing)
-5. [Troubleshooting](#5-troubleshooting)
-6. [Security notes](#6-security-notes)
-7. [Cleanup](#7-cleanup)
-8. [Repository structure](#8-repository-structure)
- 
----
- 
-## 1. Architecture
- 
-![Cloud IT Help Desk AWS architecture diagram](docs/AWS_Architecture.png)
- 
-| Service | Role in the system |
+| | |
 |---|---|
-| **S3 + CloudFront** | Hosts the static frontend over HTTPS. The bucket is private and only CloudFront can read it (Origin Access Control). |
-| **Cognito** | Administrator sign-in and the `Admin` group. |
-| **API Gateway (HTTP API)** | Public entry point. A JWT authorizer validates Cognito tokens on administrator routes. |
-| **Lambda** | Business logic: create and look up tickets; list and update them (admins only). |
-| **DynamoDB** | Stores tickets. |
-| **CloudWatch + SNS** | Logs, error alarms and email alerts. |
+| **Primary region** | `us-east-2` (Ohio) |
+| **Backup region** | `us-west-2` (Oregon) |
+| **Version** | v2.5.0 |
+| **Owners** | Carlos Imery & Jose Chaparro |
  
-### Access rules
+---
  
-| Action | Route | Who can do it |
+## 1. Scope
+ 
+**In scope**
+- Web application where anyone can create and track a ticket, and administrators manage them.
+- Authentication, authorization, hosting, monitoring and alerting on AWS.
+- Infrastructure defined as CloudFormation and deployable to more than one region.
+- Backup and recovery of ticket data and infrastructure.
+- Automatic multi-region failover
+ 
+**Out of scope (current version)**
+- Email or chat notifications to ticket creators.
+- File attachments on tickets.
+- Ticket assignment, comments and SLA tracking.
+ 
+ 
+---
+ 
+## 2. User roles
+ 
+| Role | How identified | Capabilities |
 |---|---|---|
-| Create ticket | `POST /tickets` | Anyone |
-| Look up a ticket | `POST /tickets/lookup` | Anyone with the ticket ID and tracking code |
-| List tickets | `GET /tickets` | `Admin` group only |
-| Update status | `PATCH /tickets/{ticket_id}` | `Admin` group only |
+| **Public user** | No sign-in | Create a ticket; look up a ticket with its ID and tracking code |
+| **Admin** | Signed-in member of the Cognito group `Admin` (case-sensitive) | List all tickets, use the dashboard, update ticket status |
  
-The two public routes need no sign-in. Administrator routes return `401` without a valid token and `403` if the user is not in the `Admin` group.
- 
-Each new ticket returns a random tracking code once. Only its SHA-256 hash is stored.
+**Design decision:** ticket creation is intentionally open. This is a class project, and the instructor needs to be able to create tickets without an account. Viewing the full ticket list requires an administrator sign-in.
  
 ---
  
-## 2. Prerequisites
+## 3. Functional requirements
  
-- An AWS account with permissions to manage Lambda, DynamoDB, API Gateway, Cognito, S3, CloudFront, IAM, CloudWatch and SNS.
-- All steps were done in the **AWS Management Console** (no CLI required).
-- Make sure the console region is **US East (Ohio) `us-east-2`** for every regional service. (CloudFront is global.)
-- A tool to send HTTP requests with headers, such as Postman or Insomnia.
+| ID | Requirement | Status |
+|---|---|---|
+| FR-1 | Anyone can create a ticket with a title and a description, without signing in. | ✅ |
+| FR-2 | The title is required, a non-empty string, max 150 characters. The description is required, a non-empty string, max 2000 characters. Invalid input returns `400`. | ✅ |
+| FR-3 | New tickets get a unique `ticket_id` (UUID), status `Open`, a UTC `created_at` timestamp and a random tracking code. Only the code's SHA-256 hash is stored. | ✅ |
+| FR-4 | Only `Admin` users can list all tickets (`GET /tickets`). Results handle pagination and omit tracking hashes. | ✅ |
+| FR-5 | Only `Admin` users can change a ticket's status (`PATCH /tickets/{ticket_id}`). Others receive `403`. | ✅ |
+| FR-6 | Allowed statuses are exactly `Open`, `In Progress` and `Resolved`. Anything else returns `400`. | ✅ |
+| FR-7 | Updating a ticket that doesn't exist returns `404`. | ✅ |
+| FR-8 | Only `POST /tickets` and `POST /tickets/lookup` are public. Administrator routes return `401` without a valid token and `403` for non-admins. | ✅ |
+| FR-9 | Administrators sign in through the Cognito Hosted UI (Authorization Code flow with PKCE). | ✅ |
+| FR-10 | The frontend is a static site (`index.html`, `style.css`, `app.js`) served over HTTPS. | ✅ Files Hosted on S3 only accessible by CloudFront |
+| FR-11 | The frontend shows the dashboard and status controls only after admin verification. | ✅ |
+| FR-12 | Anyone with a ticket ID and matching tracking code can view that ticket's title, status and creation time. A wrong code returns `404`. | ✅ |
+| FR-13 | The admin dashboard shows status counts and charts, with search, filtering and sorting. | ✅ |
+ 
+### API contract
+ 
+| Method | Route | Auth | Body | Success | Errors |
+|---|---|---|---|---|---|
+| POST | `/tickets` | None | `{"title","description"}` | `201` + ticket ID and tracking code | `400`, `500` |
+| POST | `/tickets/lookup` | None | `{"ticket_id","tracking_code"}` | `200` + ticket summary | `400`, `404`, `500` |
+| GET | `/tickets` | `Admin` | none | `200` + array of all tickets | `401`, `403`, `500` |
+| PATCH | `/tickets/{ticket_id}` | `Admin` | `{"status"}` | `200` + updated ticket | `400`, `401`, `403`, `404`, `500` |
  
 ---
  
-## 3. Deployment steps
+## 4. Non-functional requirements
  
-> Replace every `<PLACEHOLDER>` with your own value. Do **not** commit real account IDs, client IDs or tokens to a public repository.
+### 4.1 Security
  
-### Step 1: DynamoDB table
+| ID | Requirement | Status |
+|---|---|---|
+| NFR-S1 | The S3 bucket blocks all public access. Only the CloudFront distribution can read it (Origin Access Control). | ✅ |
+| NFR-S2 | A JWT authorizer validates the issuer and audience on both administrator routes. | ✅ |
+| NFR-S3 | Admin status comes from the verified `cognito:groups` claim, never from client input. | ✅ |
+| NFR-S4 | The Lambda role grants only `PutItem`, `GetItem`, `Scan`, `UpdateItem` on the `Tickets` table, plus CloudWatch Logs write access. | ✅ |
+| NFR-S5 | All traffic is HTTPS (CloudFront redirects HTTP to HTTPS). | ✅ |
+| NFR-S6 | CORS allows only the CloudFront origin (not `*`) in production. | ✅ |
+| NFR-S7 | Implicit grant is disabled on the Cognito app client. The app client has no secret. | ✅ |
+| NFR-S8 | No secrets, tokens, passwords or account IDs are stored in the repository or templates. | ✅ |
+| NFR-S9 | Logs do not contain tokens or full ticket content. | ✅ |
  
-1. Go to **DynamoDB → Tables → Create table**.
-2. **Table name:** `Tickets`
-3. **Partition key:** `ticket_id` (String). No sort key.
-4. Leave the remaining settings as default (on-demand capacity is a good fit for this project).
-5. Click **Create table**.
+### 4.2 Availability and reliability
  
+| ID | Requirement | Status |
+|---|---|---|
+| NFR-A1 | The system relies on regional managed services, which are multi-AZ by default. No single-AZ components. | ✅ |
+| NFR-A2 | Target **RPO** for ticket data: seconds, using continuous replication to `us-west-2` (DynamoDB global table; replication lag is not guaranteed). Cognito users are excluded (see 6.3). | ✅ Replication tested |
+| NFR-A5 | If the Ohio frontend bucket cannot be read, the site is served from Oregon at the same address, and ticket creation and admin sign-in work. | ✅ Simulated (see 7) |
+| NFR-A3 | Target **RTO** (maximum acceptable time to restore service): `4 hours`. | 🔲 |
+| NFR-A4 | The complete environment can be recreated in another region from CloudFormation templates and repository contents alone, except for the manual items in section 6.3. | 🔲 |
  
-### Step 2: IAM role
+### 4.3 Monitoring and operations
  
-1. Go to **IAM → Roles → Create role**.
-2. **Trusted entity:** AWS service → **Lambda**.
-3. Attach **AWSLambdaBasicExecutionRole** (allows writing logs to CloudWatch).
-4. **Role name:** `CloudHelpDeskLambdaRole`.
-5. After creating the role, open it and choose **Add permissions → Create inline policy → JSON**:
+| ID | Requirement | Status |
+|---|---|---|
+| NFR-M1 | Lambda logs go to `/aws/lambda/cloud-help-desk-api` with a defined retention period (e.g. 1 month). | ✅ |
+| NFR-M2 | Application errors are logged with the `ERROR` prefix. | ✅ |
+| NFR-M3 | An alarm on Lambda `Errors` (Sum ≥ 1 in 5 min) notifies the SNS topic. | ✅ |
+| NFR-M4 | A metric filter (`ERROR` → `CloudHelpDesk/AppErrors`) and an alarm on it (Sum ≥ 1 in 5 min) notify the SNS topic. The alarm uses the `CloudHelpDesk` namespace with no dimensions. | ✅ |
+| NFR-M5 | An alarm on API Gateway `5xx`. | 🔲 |
+| NFR-M6 | The SNS email subscription is confirmed by the recipient. | ✅ Manual |
+ 
+### 4.4 Performance, cost and maintainability
+ 
+| ID | Requirement |
+|---|---|
+| NFR-P1 | Typical API responses complete in under 1s. |
+| NFR-C1 | DynamoDB uses on-demand capacity. Log retention is limited to control cost. Unused environments (e.g. test copies) are deleted. |
+| NFR-C2 | Every resource is tagged with `Project=CloudHelpDesk` and `Environment=<name>`. |
+| NFR-D1 | Infrastructure is defined in version-controlled CloudFormation templates. |
+| NFR-D2 | Documentation (`README.md`, this file, architecture diagram) is kept in the GitHub repository. |
+ 
+---
+ 
+## 5. AWS resource requirements
+ 
+### 5.1 Resource inventory
+ 
+| Service | Resource | Key settings |
+|---|---|---|
+| **DynamoDB** | Global table `Tickets` (primary `us-east-2`, replica `us-west-2`) | Partition key `ticket_id` (String), no sort key, on-demand capacity, streams enabled (new and old images, required for replication), point-in-time recovery on each replica |
+| **IAM** | Role `CloudHelpDeskLambdaRole` | Trust: Lambda. `AWSLambdaBasicExecutionRole` + inline policy `TicketsTableAccess` (see 5.2) |
+| **Lambda** | `cloud-help-desk-api` | Python 3.13, handler `lambda_function.lambda_handler`, optional env var `TABLE_NAME` (default `Tickets`) |
+| **API Gateway** | HTTP API `cloud-help-desk-http-api` | Payload format 2.0, `$default` stage with auto-deploy, routes below, CORS configured |
+| **Cognito** | User pool, app client `cloud-help-desk-web`, group `Admin`, domain prefix | Email sign-in, SPA client with no secret, auth code grant, scopes `openid` and `email`, callback and sign-out URLs = CloudFront URL |
+| **API Gateway** | JWT authorizer `cognito-jwt` | Identity source `$request.header.Authorization`, issuer `https://cognito-idp.<REGION>.amazonaws.com/<USER_POOL_ID>`, audience = app client ID |
+| **S3** | Frontend bucket | Globally unique name, Block Public Access on, versioning enabled (recommended) |
+| **CloudFront** | Distribution | S3 origin via OAC, redirect HTTP to HTTPS, GET/HEAD, default root object `index.html` |
+| **CloudWatch** | Log group, metric filter `AppErrors`, 2 alarms (+ optional API 5xx) | See NFR-M1 to M5 |
+| **SNS** | Topic `cloud-help-desk-alerts` | Email subscription |
+ 
+Routes (all use the Lambda integration): `POST /tickets` and `POST /tickets/lookup` with no authorizer; `GET /tickets` and `PATCH /tickets/{ticket_id}` with `cognito-jwt`.
+ 
+### 5.2 Lambda role permissions
  
 ```json
 {
-  "Version": "2012-10-17",
-  "Statement": [
-    {
-      "Sid": "TicketsTableAccess",
-      "Effect": "Allow",
-      "Action": [
-        "dynamodb:PutItem",
-        "dynamodb:GetItem",
-        "dynamodb:Scan",
-        "dynamodb:UpdateItem"
-      ],
-      "Resource": "arn:aws:dynamodb:us-east-2:<ACCOUNT_ID>:table/Tickets"
-    }
+  "Effect": "Allow",
+  "Action": ["dynamodb:PutItem", "dynamodb:GetItem", "dynamodb:Scan", "dynamodb:UpdateItem"],
+  "Resource": [
+    "arn:aws:dynamodb:<REGION>:<ACCOUNT_ID>:table/Tickets"
   ]
 }
 ```
  
-6. Name the policy `TicketsTableAccess` and create it.
- 
-### Step 3: Lambda function
- 
-1. Go to **Lambda → Create function → Author from scratch**.
-2. **Function name:** `cloud-help-desk-api`
-3. **Runtime:** Python 3.13
-4. **Execution role:** use existing role → `CloudHelpDeskLambdaRole`
-5. In the **Code** tab, paste the contents of [`lambda/lambda_function.py`](lambda/lambda_function.py) and click **Deploy**.
-6. Confirm **Runtime settings → Handler** is `lambda_function.lambda_handler`.
-7. *(Optional)* **Configuration → Environment variables:** `TABLE_NAME = Tickets`. If the variable is missing, the code defaults to `Tickets`.
- 
-**What the function does:**
- 
-- `POST /tickets` validates the title (max 150 characters) and description (max 2000), stores the ticket as `Open`, and returns the ticket ID and tracking code.
-- `POST /tickets/lookup` returns a ticket's ID, title, status and creation time if the tracking code matches.
-- `GET /tickets` returns all tickets to administrators (paginated scan), without tracking hashes.
-- `PATCH /tickets/{ticket_id}` updates the status. Allowed values: `Open`, `In Progress`, `Resolved`. Returns `403` unless the caller belongs to the `Admin` group.
-- Errors are logged with `logger.exception("ERROR ...")` so CloudWatch can alarm on them (see Step 9).
- 
-> **Admin check:** API Gateway passes the `cognito:groups` claim to Lambda as a string such as `"[Admin]"`, not a list. The `is_admin` function strips the brackets and splits the string before checking for `Admin`.
- 
-### Step 4: API Gateway (HTTP API)
- 
-1. Go to **API Gateway → Create API → HTTP API → Build**.
-2. **Add integration → Lambda** → `cloud-help-desk-api`, payload format **2.0**.
-3. **API name:** `cloud-help-desk-http-api`.
-4. Create these routes, all pointing to the same Lambda integration:
- 
-   | Method | Route |
-   |---|---|
-   | POST | `/tickets` |
-   | GET | `/tickets` |
-   | PATCH | `/tickets/{ticket_id}` |
-   | POST | `/tickets/lookup` |
- 
-5. Keep the `$default` stage with **auto-deploy** enabled.
-6. Copy the **Invoke URL**: `https://<API_ID>.execute-api.us-east-2.amazonaws.com`
-7. **CORS → Configure:**
-   - **Allow origins:** `*` for now (tightened in Step 8)
-   - **Allow methods:** `GET, POST, PATCH, OPTIONS`
-   - **Allow headers:** `content-type, authorization`
- 
-> The console automatically grants API Gateway permission to invoke the Lambda. The Lambda role only controls what the Lambda can do (DynamoDB and logs), not who can call it.
- 
-### Step 5: Cognito user pool and Admin group
- 
-**Create the user pool**
- 
-1. Go to **Cognito → User pools → Create user pool**.
-2. **Application type:** Single-page application (creates an app client without a secret).
-3. **Sign-in identifier:** Email.
-4. **App client name:** `cloud-help-desk-web`.
-5. **Return URL:** `http://localhost:3000` as a placeholder (replaced in Step 8).
-6. Note the **User pool ID** (`us-east-2_XXXXXXXXX`) and the **App client ID**.
-7. In the app client, enable `ALLOW_USER_SRP_AUTH` and `ALLOW_REFRESH_TOKEN_AUTH`.
- 
-**Create the Admin group**
- 
-1. **Groups → Create group.**
-2. **Group name:** `Admin` (exact spelling, case-sensitive). Leave IAM role and precedence empty.
- 
-**Create users**
- 
-1. **Users → Create user** for the administrator (e.g. `admin@example.com`). Mark the email as verified and set a permanent password.
-2. Add this user to the `Admin` group (**Groups → Admin → Add user to group**).
-3. *(For testing)* Create a second user (e.g. `user@example.com`) and do **not** add them to any group.
- 
-> Users must sign in again after being added to a group so their token includes the `cognito:groups` claim.
- 
-### Step 6: JWT authorizer
- 
-1. **API Gateway → `cloud-help-desk-http-api` → Authorization → Manage authorizers → Create.**
-2. Configure:
- 
-   | Field | Value |
-   |---|---|
-   | Type | JWT |
-   | Name | `cognito-jwt` |
-   | Identity source | `$request.header.Authorization` |
-   | Issuer URL | `https://cognito-idp.us-east-2.amazonaws.com/<USER_POOL_ID>` |
-   | Audience | `<APP_CLIENT_ID>` |
- 
-3. Go to **Attach authorizers to routes** and attach `cognito-jwt` to `GET /tickets` and `PATCH /tickets/{ticket_id}` only.
-4. Confirm that `POST /tickets` and `POST /tickets/lookup` show **Authorizer: None**, and the other two do not.
- 
-> The Issuer URL uses the **User pool ID** (`us-east-2_...`), and the Audience uses the **App client ID**. Mixing them up causes `401` on every request. The Issuer URL must have no trailing slash.
- 
-### Step 7: S3 bucket and CloudFront
- 
-**S3 bucket**
- 
-1. **S3 → Create bucket** in `us-east-2`.
-2. **Name:** `<UNIQUE_BUCKET_NAME>`.
-3. Keep **Block all public access** turned **on**.
-4. Upload `index.html`, `style.css`, `app.js` and your `config.js` (see Step 8) to the bucket root.
- 
-**CloudFront distribution**
- 
-1. **CloudFront → Create distribution.**
-2. **Origin domain:** the S3 bucket (the regular `s3.us-east-2.amazonaws.com` endpoint, not the website endpoint).
-3. **Origin access:** Origin access control settings → create a new OAC with defaults.
-4. **Viewer protocol policy:** Redirect HTTP to HTTPS.
-5. **Allowed HTTP methods:** GET, HEAD.
-6. **Default root object:** `index.html`.
-7. Create the distribution and wait until it finishes deploying.
- 
-**Bucket policy**
- 
-Either use the **Copy policy** button (CloudFront → distribution → Origins → edit origin) or paste this into **S3 → bucket → Permissions → Bucket policy**:
- 
-```json
-{
-  "Version": "2008-10-17",
-  "Id": "PolicyForCloudFrontPrivateContent",
-  "Statement": [
-    {
-      "Sid": "AllowCloudFrontServicePrincipal",
-      "Effect": "Allow",
-      "Principal": { "Service": "cloudfront.amazonaws.com" },
-      "Action": "s3:GetObject",
-      "Resource": "arn:aws:s3:::<UNIQUE_BUCKET_NAME>/*",
-      "Condition": {
-        "StringEquals": {
-          "AWS:SourceArn": "arn:aws:cloudfront::<ACCOUNT_ID>:distribution/<DISTRIBUTION_ID>"
-        }
-      }
-    }
-  ]
-}
-```
- 
-If the bucket already has other statements, add this one to the existing `Statement` array instead of replacing them.
- 
-> Note that CloudFront may automatically create this bucket policy, and as such there could be no need to change the S3 policy at all.
- 
-**Updating files later:** CloudFront caches files. After re-uploading, create an invalidation (**CloudFront → distribution → Invalidations → Create**, path `/*`).
- 
-### Step 8: Connect Cognito and CORS to CloudFront
- 
-1. **Cognito → User pools → App clients → `cloud-help-desk-web` → Login pages → Edit:**
-   - **Allowed callback URLs:** `https://<DISTRIBUTION_DOMAIN>.cloudfront.net`
-   - **Allowed sign-out URLs:** the same URL
-   - Confirm **Authorization code grant** is selected with scopes `openid` and `email`. Turn off **Implicit grant** if it was enabled for testing.
-2. **API Gateway → `cloud-help-desk-http-api` → CORS → Edit:** replace `*` in **Allow origins** with `https://<DISTRIBUTION_DOMAIN>.cloudfront.net` (no trailing slash).
-3. Create `config.js` next to `index.html`. The page loads it before `app.js`:
- 
-   ```javascript
-   window.APP_CONFIG = {
-     API_URL: "https://<API_ID>.execute-api.us-east-2.amazonaws.com",
-     COGNITO_DOMAIN: "https://<DOMAIN_PREFIX>.auth.us-east-2.amazoncognito.com",
-     COGNITO_CLIENT_ID: "<APP_CLIENT_ID>",
-     REDIRECT_URI: "https://<DISTRIBUTION_DOMAIN>.cloudfront.net"
-   };
-   ```
- 
-   Administrators sign in with the authorization code flow with PKCE. The frontend sends the token as `Authorization: Bearer <token>` on administrator requests.
- 
-> The callback URL in Cognito must match `REDIRECT_URI` exactly, including `https` and any trailing slash.
- 
-### Step 9: CloudWatch monitoring
- 
-**9.1 Log group**
- 
-Lambda writes logs to `/aws/lambda/cloud-help-desk-api` automatically. Find it under **CloudWatch → Logs → Log management**. Set retention with **Actions → Edit retention setting** (e.g. 1 month).
- 
-**9.2 SNS topic for alerts**
- 
-1. **SNS → Topics → Create topic** → Standard → `cloud-help-desk-alerts`.
-2. **Create subscription:** protocol Email, endpoint `<TEAM_EMAIL>`.
-3. Confirm the subscription from the email AWS sends.
- 
-**9.3 Alarm on Lambda errors (built-in metric)**
- 
-1. **CloudWatch → Alarms → Create alarm → Select metric → Lambda → By Function Name → `cloud-help-desk-api` → Errors.**
-2. **Statistic:** Sum, **Period:** 5 minutes, **Threshold:** greater/equal 1.
-3. **Missing data treatment:** treat as good (not breaching).
-4. **Notification:** SNS topic `cloud-help-desk-alerts`.
-5. **Name:** `cloud-help-desk-lambda-errors`.
- 
-**9.4 Metric filter and alarm for logged application errors**
- 
-The code catches errors and returns a `500`, so Lambda's built-in `Errors` metric does not count them. A metric filter on the logs covers this case.
- 
-1. **Log group → Metric filters → Create metric filter.**
-   - **Filter pattern:** `ERROR`
-   - **Filter name:** `AppErrors`
-   - **Metric namespace:** `CloudHelpDesk`
-   - **Metric name:** `AppErrors`
-   - **Metric value:** `1`, **Default value:** `0`
-2. Create an alarm from **CloudHelpDesk → AppErrors** (Sum, 5 minutes, ≥ 1, same SNS topic) named `cloud-help-desk-app-errors`.
- 
-> The alarm namespace must be `CloudHelpDesk` with no dimensions, **not** `AWS/Lambda`. The `CloudHelpDesk` namespace only appears after the filter has matched at least one log line.
- 
-**9.5 Test the alerts**
- 
-1. Set the Lambda environment variable `TABLE_NAME` to a table that does not exist (e.g. `Tickets-test`).
-2. In the Lambda **Test** tab, run:
- 
-   ```json
-   {
-     "requestContext": { "http": { "method": "POST" } },
-     "rawPath": "/tickets",
-     "body": "{\"title\":\"Test\",\"description\":\"Testing alerts\"}"
-   }
-   ```
- 
-3. Expect a `500` response and an `[ERROR] Database operation failed` log line. The alarm should move to **In alarm** and send an email.
-4. **Remove the `TABLE_NAME` variable afterwards** so the real API keeps using `Tickets`.
- 
 ---
  
-### Step 10: Multi-region backup and failover (us-west-2)
+## 6. CloudFormation requirements
  
-Ohio (`us-east-2`) is primary and Oregon (`us-west-2`) is the backup. Users keep the Ohio CloudFront address.
+### 6.1 Template layout
  
-**10.1 Replicate the data**
+**Decision D-5: one template, deployed once per region.**
  
-Add a global table replica of `Tickets` in `us-west-2`, and enable point-in-time recovery in both regions.
+`cloud-help-desk.yaml` contains every resource (table, IAM role, Lambda, HTTP API, Cognito, S3, CloudFront, monitoring). It is deployed to `us-east-2` with `IsPrimary=true` and to `us-west-2` with `IsPrimary=false`.
  
-**10.2 Deploy the backup stack**
- 
-In `us-west-2`, upload the zipped Lambda code to an S3 bucket in that region, then deploy the CloudFormation template with `TableMode=ExistingReplica`. It creates a separate Lambda, HTTP API, Cognito pool, private S3 bucket, CloudFront distribution and alarms. Then:
- 
-1. Create an administrator in the Oregon user pool and add them to `Admin` (or set the `AdminEmail` parameter).
-2. Confirm the SNS email subscription.
-3. Upload `index.html`, `style.css`, `app.js` and an Oregon `config.js` to the backup bucket, using the stack outputs:
- 
-```javascript
-window.APP_CONFIG = {
-  API_URL: "<ApiUrl output>",
-  COGNITO_DOMAIN: "<CognitoDomain output>",
-  COGNITO_CLIENT_ID: "<CognitoClientId output>",
-  REDIRECT_URI: window.location.origin + "/"
-};
-```
- 
-`window.location.origin` returns sign-in to whichever site the visitor is on.
- 
-**10.3 Set up CloudFront failover (on the Ohio distribution)**
- 
-1. Add the Oregon bucket as a second origin with Origin Access Control.
-2. Create an origin group: Ohio primary, Oregon secondary, failover on `403, 404, 500, 502, 503, 504`.
-3. Set the default behavior's origin to the group.
-4. Let both distributions read the Oregon bucket:
- 
-```json
-{
-  "Version": "2012-10-17",
-  "Statement": [{
-    "Sid": "AllowBothCloudFrontDistributions",
-    "Effect": "Allow",
-    "Principal": { "Service": "cloudfront.amazonaws.com" },
-    "Action": "s3:GetObject",
-    "Resource": "arn:aws:s3:::<OREGON_BUCKET>/*",
-    "Condition": { "StringEquals": { "AWS:SourceArn": ["<OHIO_DISTRIBUTION_ARN>", "<OREGON_DISTRIBUTION_ARN>"] } }
-  }]
-}
-```
- 
-**10.4 Allow the Ohio address in Oregon**
- 
-- **API Gateway CORS:** add `https://<OHIO_DISTRIBUTION_DOMAIN>` (no trailing slash), keeping the Oregon origin.
-- **Cognito app client:** add `https://<OHIO_DISTRIBUTION_DOMAIN>/` (with trailing slash) to the callback and sign-out URLs.
- 
-These console changes, and the bucket policy, are not in the CloudFormation template. A stack update could undo them.
- 
-**10.5 Test the failover**
- 
-1. Save a copy of the Ohio bucket policy, then change the CloudFront statement's `Effect` to `Deny`.
-2. Create a `/*` invalidation on the Ohio distribution.
-3. Open the Ohio address. The page should load from Oregon.
-4. Submit a ticket, sign in with the Oregon administrator, and confirm the ticket is on the dashboard.
-5. Restore the policy and invalidate again.
- 
-**Result:** passed. The page loaded at the Ohio address, a ticket was created, and it appeared on the admin dashboard.
- 
-**Limits:** this simulates loss of the Ohio frontend bucket. Failover is triggered only by errors fetching website files, so an Ohio API outage with a healthy bucket would not switch regions. A full Ohio outage has not been tested.
- 
-### Problems we hit
- 
-| Problem | Cause | Fix |
+| Condition | Primary stack (`us-east-2`) | Backup stack (`us-west-2`) |
 |---|---|---|
-| `AccessDenied` during failover | Oregon bucket policy did not allow the Ohio distribution | Added both distribution ARNs (10.3) |
-| `Failed to fetch` when creating a ticket | Oregon settings did not allow the Ohio address | Updated CORS, Cognito URLs and `REDIRECT_URI` (10.2, 10.4) |
+| DynamoDB | Creates the **global table** `Tickets` with the replica in `us-west-2` | Creates nothing. Uses the replica that the primary stack created |
+| IAM, Lambda, API, Cognito, S3, CloudFront, CloudWatch, SNS | Created | Created (own copy, own URLs) |
+ 
+Deploy order: primary stack first (it creates the replica), then the backup stack.
+ 
+Within the template, resource dependencies are handled by references (CloudFront domain → Cognito callback URL and API CORS), so no cross-stack imports are needed.
+ 
+### 6.2 Parameters (make the template reusable across regions and environments)
+ 
+| Parameter | Example | Notes |
+|---|---|---|
+| `Environment` | `prod`, `dr`, `staging` | Used in names and tags |
+| `IsPrimary` | `true` / `false` | Only the primary stack creates the DynamoDB global table |
+| `ReplicaRegion` | `us-west-2` | Used by the primary stack when creating the global table |
+| `TableName` | `Tickets` | Same table name in every region keeps the Lambda code unchanged |
+| `FrontendBucketName` | `cloud-help-desk-frontend-<suffix>-<region>` | **Must be globally unique.** Include region in the name |
+| `CognitoDomainPrefix` | `cloud-help-desk-<suffix>` | Must be unique |
+| `AlertEmail` | `team@example.com` | For the SNS subscription |
+| `LogRetentionDays` | `30` | |
+| `LambdaCodeBucket` / `LambdaCodeKey` | | Needed if the Lambda code is loaded from S3 (see below) |
+ 
+### 6.3 Design rules and known limitations
+ 
+| # | Rule or limitation | What to do |
+|---|---|---|
+| 1 | **IAM role names are global across regions.** A fixed `RoleName: CloudHelpDeskLambdaRole` in two regions in the same account causes a name collision. | Let CloudFormation generate the name, or add the region/environment to it (`CloudHelpDeskLambdaRole-${Environment}`). |
+| 2 | **S3 bucket names are globally unique.** | Include region and a suffix in the name, via the parameter above. |
+| 3 | **Cognito user pools are regional and are not replicated automatically.** Users and passwords do not copy to another region. | Recreate the pool and group from the template, then re-create or re-invite users. Passwords cannot be exported. Document this as a recovery step. |
+| 4 | **Cognito callback URL depends on the CloudFront domain**, and **API CORS depends on it too.** | Create the frontend stack first. Pass `!GetAtt Distribution.DomainName` to the auth and backend stacks through stack outputs (`Fn::ImportValue`) or parameters. |
+| 5 | **Frontend config (`app.js`) needs the API URL, Cognito domain, client ID and redirect URI.** These differ per region. | Output them from the stacks and keep them in a small `config.js` generated at deploy time, so `app.js` has no hard-coded values. |
+| 6 | **The SNS email subscription must be confirmed by the recipient.** | Manual step after deployment. |
+| 7 | **Cognito users, passwords and group membership of real users** are data, not infrastructure. | Create test users manually, or script them separately. |
+| 8 | **Lambda code** must be supplied to CloudFormation. | Either inline (`ZipFile`, fine for a single small file) or upload a zip to an S3 bucket **in the target region** and reference it. |
+| 9 | **Frontend files are not created by CloudFormation.** | Upload `index.html`, `style.css`, `app.js` and `config.js` to the bucket after the stack is created, then invalidate CloudFront. |
+| 10 | **CloudFront is a global service.** A second region gets its own distribution and domain unless you add origin groups or a custom domain. | Decide in D-3. |
+| 11 | Deleting a stack that owns a non-empty S3 bucket fails. | Empty the bucket first. |
+| 12 | **Global tables copy every write, including bad ones.** An accidental delete or corrupt update also appears in the replica. | Keep point-in-time recovery and AWS Backup (BR-1 to BR-3). Replication is not a substitute for backups. |
+| 13 | **The replica is owned by the primary stack.** The backup stack must not try to create a table named `Tickets`. | Use the `IsPrimary` condition. Deleting the primary stack affects the replica, so use `DeletionPolicy: Retain` on the table. |
+| 14 | **Cognito tokens are region-specific.** A token issued by the `us-east-2` pool is not valid on the `us-west-2` API. | Administrators sign in again on the backup site, which uses its own pool and client ID. |
+ 
+Templates should use `DeletionPolicy: Retain` (or `Snapshot` where supported) on the DynamoDB table in production so data survives an accidental stack deletion.
  
 ---
  
-## 4. Testing
+## 7. Backup and recovery requirements
  
-| # | Request | Token | Expected |
+| ID | Requirement | Mechanism |
+|---|---|---|
+| BR-1 | Ticket data can be restored to any point in the last `31` days. | DynamoDB **point-in-time recovery** |
+| BR-2 | Scheduled backups with a defined retention. | **AWS Backup** plan (e.g. daily, `7` days retention) |
+| BR-3 | Backups are copied to the backup region. | AWS Backup **cross-region copy** |
+| BR-4 | Ticket data is continuously replicated to the backup region (low RPO). | DynamoDB **global table** with a replica in `us-west-2` |
+| BR-5 | Frontend files can be redeployed from the repository. | Source of truth is Git. Enable S3 **versioning** on the bucket |
+| BR-6 | Infrastructure can be recreated from templates. | CloudFormation templates in Git |
+| BR-7 | Lambda code is versioned and available in the backup region. | Git + code zip in an S3 bucket in each region (or inline code) |
+| BR-8 | A documented, tested recovery procedure exists. | Runbook (section 8) with at least one tested drill |
+ 
+**Testing completed:**
+ 
+- Tickets created in one region appeared in the other.
+- With CloudFront access to the Ohio bucket denied and the cache invalidated, the Ohio address served the site from Oregon. Ticket creation and the admin dashboard worked.
+- Not tested: an Ohio API outage or a full regional outage. Recovery time was not recorded.
+ 
+### Recovery strategy options
+ 
+| Strategy | Description | Typical RPO / RTO | Cost |
 |---|---|---|---|
-| 1 | `POST /tickets` with `{"title":"VPN down","description":"Cannot connect"}` | none | `201` with ticket ID and tracking code |
-| 2 | `POST /tickets/lookup` with that ID and code | none | `200` |
-| 3 | `POST /tickets/lookup` with a wrong code | none | `404` |
-| 4 | `GET /tickets` | none | `401` |
-| 5 | `GET /tickets` | non-admin user | `403` |
-| 6 | `GET /tickets` | admin | `200` |
-| 7 | `PATCH /tickets/<ticket_id>` with `{"status":"In Progress"}` | admin | `200` |
-| 8 | `PATCH` with `{"status":"Invalid"}` | admin | `400` |
+| **Backup and restore** | Only backups exist in the second region. Stacks are deployed and data restored after an incident. | Hours / hours | Lowest |
+| **Pilot light** | Stacks are deployed in the second region with an empty or replicated table, ready to be used. | Minutes / under an hour | Low |
+| **Warm standby** | Full copy running in the second region with replicated data. | Seconds–minutes / minutes | Higher |
+ 
+**Chosen strategy (D-2): pilot light.** The full stack is deployed in `us-west-2` and the table replicates continuously. A CloudFront origin group on the Ohio distribution switches to the Oregon frontend, which calls the Oregon API and user pool, when Ohio website files cannot be fetched. It does not monitor the Ohio API. Administrator accounts must exist in each region's user pool. Setup steps are in README Step 10.
  
 ---
  
-## 5. Troubleshooting
+## 8. Deployment and recovery runbook (outline)
  
-| Symptom | Likely cause |
-|---|---|
-| `401` with a token | Wrong Issuer URL or Audience, expired token (1 hour), or access token used instead of ID token |
-| `403 Forbidden` from API Gateway | Route missing or mismatched |
-| `403 Admin access required` for an admin | Token issued before the user was added to the group. Sign in again |
-| `500 Database operation failed` | Missing `dynamodb:UpdateItem` / `PutItem` / `Scan` permission, or wrong table name |
-| `400 Invalid status` | Status must be exactly `Open`, `In Progress` or `Resolved` |
-| `redirect_mismatch` on login | Cognito callback URL differs from `REDIRECT_URI` |
-| Browser CORS error | API allowed origin does not exactly match the CloudFront URL |
-| CloudFront `AccessDenied` | Missing bucket policy or default root object not set to `index.html` |
-| Old version of the site | Create a CloudFront invalidation for `/*` |
-| Alarm stuck on *Insufficient data* | Alarm is using the wrong namespace, or the metric has no data yet |
+**Deploy to a region (primary, backup, or staging)**
  
----
+1. Choose the target region and set the parameters.
+2. Deploy `04-frontend` → `01-data` → `02-backend` → `03-auth` → `05-monitoring` (or the single template).
+3. Upload the frontend files, with `config.js` filled in from the stack outputs, and invalidate CloudFront.
+4. Confirm the SNS email subscription.
+5. Create the `Admin` group membership and test users.
+6. Run the acceptance tests (section 10).
  
-## 6. Security notes
+**Configure failover (after both regions are deployed)**
  
-- The S3 bucket is private. Only the CloudFront distribution can read it (Origin Access Control).
-- Administrator routes require a valid Cognito JWT and `Admin` group membership. Ticket creation and lookup are public.
-- Tracking codes are stored only as SHA-256 hashes.
-- Admin status is derived from the verified token claims, never from client input.
-- The Lambda role is limited to the `Tickets` table and CloudWatch logs.
-- Input is validated in Lambda (type, length, allowed status values).
-- Do not commit real tokens, passwords, or account IDs.
+1. Add the Oregon bucket to the Ohio distribution and create the origin group.
+2. Allow both distributions in the Oregon bucket policy.
+3. Add the Ohio address to the Oregon API CORS and Cognito callback and sign-out URLs.
+4. Set `REDIRECT_URI` in the Oregon `config.js` to `window.location.origin + "/"`.
+5. Run tests 17 and 18, then restore the Ohio bucket policy.
  
-### Possible improvements
+**Recover in the backup region**
  
-- Add bot and abuse protection to the public routes.
-- Replace `Scan` with a Global Secondary Index as the table grows.
-- Add API throttling and access logging on the stage.
-- End the Cognito session on logout (logout currently clears only the page's token).
-- Define the infrastructure with AWS SAM or CloudFormation.
-- Add a custom domain to CloudFront (and add it to the Cognito callback URLs and API CORS).
+1. Deploy the stacks to the backup region (skip if already deployed).
+2. Confirm the `us-west-2` replica holds current data. If the data itself is damaged, restore from point-in-time recovery or the AWS Backup copy.
+3. Re-create or re-invite Cognito users.
+4. Point users to the new CloudFront URL (or switch the custom domain/DNS if one is used).
+5. Run the acceptance tests and record the recovery time.
  
 ---
  
-## 7. Cleanup
+## 9. Decisions
  
-To avoid charges, delete resources in this order:
- 
-1. CloudFront distribution (disable first, then delete)
-2. S3 bucket (empty it first)
-3. API Gateway API
-4. Lambda function
-5. Cognito user pool
-6. DynamoDB table
-7. CloudWatch alarms, log group and SNS topic
-8. IAM role `CloudHelpDeskLambdaRole`
+| ID | Decision | Choice | Notes |
+|---|---|---|---|
+| D-1 | Location of the second copy | **`us-west-2` (Oregon)** |  |
+| D-2 | Recovery strategy | **Pilot light** | See section 7 |
+| D-3 | How users reach the backup site | **Same Ohio CloudFront URL, using an origin group** | Oregon also has its own URL |
+| D-4 | Ticket replication | **Continuous, via DynamoDB global table** | Low RPO. Backups still required (6.3, item 12) |
+| D-5 | Template structure | **Single template** | Uses the `IsPrimary` condition (6.1) |
+| D-6 | Ticket access | **Public creation and lookup; admin-only list and updates** | Lets the instructor create tickets without an account |
  
 ---
  
-## 8. Repository structure
+## 10. Acceptance criteria
  
-```
-.
-├── README.md
-├── REQUIREMENTS.md
-├── CHANGELOG.md
-├── VERSION
-├── lambda/
-│   └── lambda_function.py
-├── frontend/
-│   ├── index.html
-│   ├── style.css
-│   └── app.js        (config.js is created at deployment)
-└── docs/
-    └── architecture diagram and screenshots
-```
+The environment, in every region where it is deployed, is accepted when these pass.
+ 
+| # | Test | Expected |
+|---|---|---|
+| 1 | `POST /tickets` with a valid title and description, no token | `201`, status `Open`, tracking code returned |
+| 2 | `POST /tickets` with an empty title | `400` |
+| 3 | `POST /tickets/lookup` with the correct ID and code | `200` |
+| 4 | `POST /tickets/lookup` with a wrong code | `404` |
+| 5 | `GET /tickets` with no token | `401` |
+| 6 | `GET /tickets` as a signed-in non-admin | `403` |
+| 7 | `GET /tickets` as Admin | `200`, all tickets, no tracking hashes |
+| 8 | `PATCH` as a non-admin | `403` |
+| 9 | `PATCH` as Admin with `{"status":"In Progress"}` | `200` |
+| 10 | `PATCH` as Admin with an invalid status | `400` |
+| 11 | `PATCH` on a nonexistent ticket as Admin | `404` |
+| 12 | Sign in as Admin from the CloudFront URL | Returns to the site with no `redirect_mismatch` |
+| 13 | Request the S3 bucket URL directly | Access denied |
+| 14 | Trigger a logged error | `AppErrors` alarm fires and an email arrives |
+| 15 | Create a ticket in `us-east-2` | It appears in the `us-west-2` replica |
+| 16 | Restore the DynamoDB table from a backup | Data readable by the Lambda |
+| 17 | Deny CloudFront access to the Ohio bucket, invalidate, and open the Ohio URL | Site loads from Oregon |
+| 18 | During test 17, create a ticket and sign in as an Oregon admin | Ticket appears on the dashboard |
+ 
+---
+ 
+## 11. Assumptions and risks
+ 
+- All steps so far were done in the console. CloudFormation templates will be written from the settings in this document, and each setting should be checked against the live environment.
+- The Lambda code and the Admin check rely on the `cognito:groups` claim arriving as a bracketed string (e.g. `"[Admin]"`) in HTTP APIs.
+- Cognito user data is not automatically recoverable across regions (see 6.3, item 3).
+- Service features and limits change over time. Verify details such as global table configuration and Cognito limits in the current AWS documentation before implementing.
  
