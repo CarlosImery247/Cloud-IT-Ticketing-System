@@ -24,7 +24,7 @@ The project demonstrates AWS cloud foundations: serverless compute, least-privil
    - [Step 7: S3 bucket and CloudFront](#step-7-s3-bucket-and-cloudfront)
    - [Step 8: Connect Cognito and CORS to CloudFront](#step-8-connect-cognito-and-cors-to-cloudfront)
    - [Step 9: CloudWatch monitoring](#step-9-cloudwatch-monitoring)
-   - [Step 10: Multi-region backup (us-west-2)](#step-10-multi-region-backup-us-west-2)
+   - [Step 10: Multi-region backup and failover](#step-10-multi-region-backup-and-failover-us-west-2)
 4. [Testing](#4-testing)
 5. [Troubleshooting](#5-troubleshooting)
 6. [Security notes](#6-security-notes)
@@ -322,22 +322,79 @@ The code catches errors and returns a `500`, so Lambda's built-in `Errors` metri
  
 ---
  
-### Step 10: Multi-region backup (us-west-2)
+### Step 10: Multi-region backup and failover (us-west-2)
  
-The pilot-light recovery design uses Ohio (`us-east-2`) as the primary region and Oregon (`us-west-2`) for standby data and static files.
+Ohio (`us-east-2`) is primary and Oregon (`us-west-2`) is the backup. Users keep the Ohio CloudFront address.
  
-1. In DynamoDB, add a global table replica for `Tickets` in `us-west-2`. Enable point-in-time recovery in both regions.
-2. Create a private S3 bucket in `us-west-2` and upload the frontend files. Grant the existing CloudFront distribution access through Origin Access Control. Upload subsequent frontend updates to both buckets.
-3. Add the backup bucket as a CloudFront origin. Create an origin group with the Ohio bucket first and the Oregon bucket second, and use that group for the default behavior. Select the origin error codes that should trigger failover.
-4. Verify that a test ticket appears in the replica. In a test environment, verify that an uncached frontend request is served from the backup bucket when the primary origin returns a configured failover status.
+**10.1 Replicate the data**
  
-**What we tested**
+Add a global table replica of `Tickets` in `us-west-2`, and enable point-in-time recovery in both regions.
  
-- The site was reachable at the backup region's own URL.
-- Tickets created in one region appeared automatically in the other.
-- With one region paused, traffic was redirected to the other automatically.
+**10.2 Deploy the backup stack**
  
-CloudFront origin failover covers static frontend requests. Recovering the API and sign-in in Oregon requires deploying Lambda, API Gateway and Cognito there, provisioning administrator accounts in the regional user pool, and updating the frontend's API and Cognito configuration. The backup Lambda can use the regional `Tickets` replica, which retains the ticket IDs and tracking-code hashes.
+In `us-west-2`, upload the zipped Lambda code to an S3 bucket in that region, then deploy the CloudFormation template with `TableMode=ExistingReplica`. It creates a separate Lambda, HTTP API, Cognito pool, private S3 bucket, CloudFront distribution and alarms. Then:
+ 
+1. Create an administrator in the Oregon user pool and add them to `Admin` (or set the `AdminEmail` parameter).
+2. Confirm the SNS email subscription.
+3. Upload `index.html`, `style.css`, `app.js` and an Oregon `config.js` to the backup bucket, using the stack outputs:
+ 
+```javascript
+window.APP_CONFIG = {
+  API_URL: "<ApiUrl output>",
+  COGNITO_DOMAIN: "<CognitoDomain output>",
+  COGNITO_CLIENT_ID: "<CognitoClientId output>",
+  REDIRECT_URI: window.location.origin + "/"
+};
+```
+ 
+`window.location.origin` returns sign-in to whichever site the visitor is on.
+ 
+**10.3 Set up CloudFront failover (on the Ohio distribution)**
+ 
+1. Add the Oregon bucket as a second origin with Origin Access Control.
+2. Create an origin group: Ohio primary, Oregon secondary, failover on `403, 404, 500, 502, 503, 504`.
+3. Set the default behavior's origin to the group.
+4. Let both distributions read the Oregon bucket:
+ 
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Sid": "AllowBothCloudFrontDistributions",
+    "Effect": "Allow",
+    "Principal": { "Service": "cloudfront.amazonaws.com" },
+    "Action": "s3:GetObject",
+    "Resource": "arn:aws:s3:::<OREGON_BUCKET>/*",
+    "Condition": { "StringEquals": { "AWS:SourceArn": ["<OHIO_DISTRIBUTION_ARN>", "<OREGON_DISTRIBUTION_ARN>"] } }
+  }]
+}
+```
+ 
+**10.4 Allow the Ohio address in Oregon**
+ 
+- **API Gateway CORS:** add `https://<OHIO_DISTRIBUTION_DOMAIN>` (no trailing slash), keeping the Oregon origin.
+- **Cognito app client:** add `https://<OHIO_DISTRIBUTION_DOMAIN>/` (with trailing slash) to the callback and sign-out URLs.
+ 
+These console changes, and the bucket policy, are not in the CloudFormation template. A stack update could undo them.
+ 
+**10.5 Test the failover**
+ 
+1. Save a copy of the Ohio bucket policy, then change the CloudFront statement's `Effect` to `Deny`.
+2. Create a `/*` invalidation on the Ohio distribution.
+3. Open the Ohio address. The page should load from Oregon.
+4. Submit a ticket, sign in with the Oregon administrator, and confirm the ticket is on the dashboard.
+5. Restore the policy and invalidate again.
+ 
+**Result:** passed. The page loaded at the Ohio address, a ticket was created, and it appeared on the admin dashboard.
+ 
+**Limits:** this simulates loss of the Ohio frontend bucket. Failover is triggered only by errors fetching website files, so an Ohio API outage with a healthy bucket would not switch regions. A full Ohio outage has not been tested.
+ 
+### Problems we hit
+ 
+| Problem | Cause | Fix |
+|---|---|---|
+| `AccessDenied` during failover | Oregon bucket policy did not allow the Ohio distribution | Added both distribution ARNs (10.3) |
+| `Failed to fetch` when creating a ticket | Oregon settings did not allow the Ohio address | Updated CORS, Cognito URLs and `REDIRECT_URI` (10.2, 10.4) |
  
 ---
  
